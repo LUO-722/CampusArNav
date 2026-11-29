@@ -65,6 +65,11 @@ class TimetableTab(private val ctx: Context) : LinearLayout(ctx) {
         gravity = Gravity.CENTER
     }
     private val heroHolder = FrameLayout(ctx)
+    private val heroPhotos = intArrayOf(
+        R.drawable.hero_01, R.drawable.hero_02, R.drawable.hero_03, R.drawable.hero_04,
+        R.drawable.hero_05, R.drawable.hero_06, R.drawable.hero_07, R.drawable.hero_08,
+        R.drawable.hero_09, R.drawable.hero_10, R.drawable.hero_11
+    )
     private val dayList = LinearLayout(ctx)
     private val dayBox = LinearLayout(ctx)
 
@@ -413,7 +418,7 @@ class TimetableTab(private val ctx: Context) : LinearLayout(ctx) {
         dayBox.addView(navRow)
 
         heroHolder.layoutParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ctx.dp(196)
+            ViewGroup.LayoutParams.MATCH_PARENT, ctx.dp(292)
         ).apply {
             topMargin = ctx.dp(4)
             bottomMargin = ctx.dp(12)
@@ -621,7 +626,8 @@ subTitle.text = "${ScheduleLogic.semesterName()} · ${ScheduleLogic.totalWeeks()
                 wk,
                 items.size,
                 shownDate == today,
-                "潘安湖校区"
+                "潘安湖校区",
+                heroPhotos[Math.floorMod(shownDate.hashCode(), heroPhotos.size)]
             ),
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         )

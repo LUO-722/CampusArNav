@@ -34,6 +34,7 @@ _*.xml
 _*.json
 _*.md
 _*.png
+预览-*.png
 
 # 本地服务端密钥（proxy 用，绝不入库）
 proxy/.env

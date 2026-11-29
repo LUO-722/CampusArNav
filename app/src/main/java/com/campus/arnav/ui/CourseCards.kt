@@ -207,13 +207,14 @@ fun scheduleCard(
 }
 
 /**
- * 日视图顶部的日期卡：品牌渐变底 + 手写日期。
+ * 日视图顶部的日期大图卡：风景照片铺满 + 手写日期。
  *
  * @param dateStr "yyyy-MM-dd"
  * @param weekdayText 例如「星期四」
  * @param weekNo 第几周（<=0 时不显示）
  * @param count 当天安排数量
  * @param caption 底部左侧的一行说明
+ * @param photoRes 风景照片资源；传 0 时退回品牌渐变底
  */
 fun buildDayHero(
     ctx: Context,
@@ -222,7 +223,8 @@ fun buildDayHero(
     weekNo: Int,
     count: Int,
     isToday: Boolean,
-    caption: String
+    caption: String,
+    photoRes: Int = 0
 ): FrameLayout {
     val hero = FrameLayout(ctx).apply {
         background = GradientDrawable(
@@ -231,6 +233,26 @@ fun buildDayHero(
         ).apply { cornerRadius = ctx.dp(22).toFloat() }
         clipToOutline = true
         elevation = ctx.dp(2).toFloat()
+    }
+
+    // 风景照片铺满整张卡；没有照片时保留渐变底
+    if (photoRes != 0) {
+        hero.addView(ImageView(ctx).apply {
+            setImageResource(photoRes)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+        }, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ))
+        // 上浅下深的压暗层，保证白字在亮色照片上也读得清
+        hero.addView(View(ctx).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(Color.parseColor("#3D000000"), Color.parseColor("#00000000"),
+                    Color.parseColor("#00000000"), Color.parseColor("#B8000000"))
+            )
+        }, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ))
     }
 
     // 左上：年月 + 大号日

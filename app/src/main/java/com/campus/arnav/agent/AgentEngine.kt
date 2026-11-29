@@ -129,15 +129,50 @@ object AgentEngine {
                 onPartial(replySoFar(buf))
             }
         }
-        // 偶发故障兜底：模型这次没吐出可读回答（纯数字/空/乱码）→ 非流式再请求一次
+        // 偶发故障兜底：模型这次只复述了问题 / 只回一个词 / 空内容
+        // → 换一套「直接回答」的提示词、纯文本模式、联网再请求一次，避免把问题丢回给用户
         val firstReply = parse(raw)?.optString("reply") ?: ""
-        val retry = if (AnswerRules.looksLikeAnswer(firstReply)) raw else runCatching {
-            LlmClient.chat(provider, msgs, jsonMode = true, search = web)
-        }.getOrNull()
-        if (retry != null && retry !== raw) {
-            return handle(ctx, retry, kbHits, userText)
+        if (!AnswerRules.looksLikeAnswer(firstReply) || isEcho(firstReply, userText)) {
+            val recovered = recoverAnswer(provider, userText, kbHits, web)
+            if (recovered != null) {
+                // 兜底回答多数来自模型常识/联网，知识库只在强命中时作为依据
+                return Result(
+                    AnswerRules.postProcess(recovered), emptyList(),
+                    kbHits.filter { it.score >= 8.0 }.take(2).map { it.title }
+                )
+            }
         }
         return handle(ctx, raw, kbHits, userText)
+    }
+
+    /**
+     * 模型把问题原样返回时，用更直接的提示词再问一次：不要求 JSON，允许用通用知识回答，
+     * 有时效性需求时强制联网。拿不到可用答案就返回 null，由调用方回落知识库。
+     */
+    private fun recoverAnswer(
+        provider: com.campus.arnav.data.Provider,
+        userText: String,
+        kbHits: List<KbIndex.Hit>,
+        web: Boolean
+    ): String? {
+        val kb = if (kbHits.isEmpty()) "" else kbHits.joinToString("\n\n") { "[${it.title}] ${it.text.take(500)}" }
+        val sys = buildString {
+            append("你是「智嘉」，江苏师范大学科文学院学生的校园助手。直接回答用户的问题，不要复述问题、不要只回一个词。\n")
+            append("先用下面的知识库资料；资料没有的，用你自己已有的知识回答（常识、地理、科普、生活问题都可以）。\n")
+            append("需要实时/本地/最新信息时用联网检索结果，并在末尾用「（来源：网站或栏目，日期）」标注。\n")
+            append("确实不知道就直说不知道，不要编造。中文回答，200 字以内。\n")
+            if (kb.isNotBlank()) append("\n【知识库资料】\n").append(kb).append("\n")
+            append("\n用户问题：").append(userText)
+        }
+        return runCatching {
+            val msgs = listOf(
+                ChatMsg("system", sys),
+                ChatMsg("user", userText)
+            )
+            val text = LlmClient.chat(provider, msgs, jsonMode = false, search = true)
+            val clean = AnswerRules.postProcess(text)
+            if (AnswerRules.looksLikeAnswer(clean) && !isEcho(clean, userText)) clean else null
+        }.getOrNull()
     }
 
     /** 聊天页发图片：走内置云端模型的视觉通道（与聊天同一通道，不单独配置），其余流程与 [ask] 一致。 */
@@ -202,8 +237,9 @@ object AgentEngine {
             append(ScheduleLogic.weekdayName(wd))
             append("，$wk 周，${ScheduleLogic.semesterName()}）。\n")
             append("你可以：回答校园制度/办事/楼宇问题、查课表、录入活动、添加课程、设闹钟、导航。\n")
-            append("回答顺序：先看下面的【知识库资料】；资料里没有的，用联网检索到的公开信息回答，" +
-                "并在 reply 末尾用「（来源：网站或栏目，日期）」标一句；两边都没有就直说没查到，不要编造。\n")
+            append("回答顺序：先看下面的【知识库资料】；资料里没有的，先用你自己已有的知识直接回答（不限校园范围，" +
+                "常识、地理、科普、生活问题都可以答）；如果是天气、最新通知、新闻这类时效信息，再用联网检索到的公开信息回答，" +
+                "并在 reply 末尾用「（来源：网站或栏目，日期）」标一句；确实不知道才说没查到，不要编造。\n")
             if (web) {
                 append("本轮已经开启联网检索（服务端会把检索结果一起给你），所以「知识库里没有」不等于「查不到」：" +
                     "凡是能查到的实时信息（天气、最新通知、新闻）请直接答，不要回答「知识库没有」。\n")
@@ -242,20 +278,25 @@ object AgentEngine {
                 }
             }
             val rawReply = parsed.optString("reply")
-            val reply = if (AnswerRules.looksLikeAnswer(rawReply) && !isEcho(rawReply, userText)) {
+            val usable = AnswerRules.looksLikeAnswer(rawReply) && !isEcho(rawReply, userText)
+            val reply = if (usable) {
                 AnswerRules.postProcess(rawReply.ifBlank { "已处理。" })
             } else {
                 // 模型偶尔把 reply 写成数字/乱码/原样复述问题 —— 换成知识库里的实际内容
                 kbFallback(kbHits)
             }
-            return Result(honestReply(reply, outcomes), actionLogs, kbHits.map { it.title }, pending)
+            // 依据只在这条回答确实用上了知识库时才显示：强命中，或走了知识库兜底
+            val sources = if (!usable) kbHits.take(1).map { it.title }
+            else kbHits.filter { it.score >= 8.0 }.take(2).map { it.title }
+            return Result(honestReply(reply, outcomes), actionLogs, sources, pending)
         }
         // 模型没按 JSON 返回时，退化为纯文本回答
         val fallback = cleanText(raw)
+        val usable = AnswerRules.looksLikeAnswer(fallback) && !isEcho(fallback, userText)
         return Result(
-            if (AnswerRules.looksLikeAnswer(fallback) && !isEcho(fallback, userText)) AnswerRules.postProcess(fallback)
-            else kbFallback(kbHits),
-            emptyList(), kbHits.map { it.title }
+            if (usable) AnswerRules.postProcess(fallback) else kbFallback(kbHits),
+            emptyList(),
+            if (usable) kbHits.filter { it.score >= 8.0 }.take(2).map { it.title } else kbHits.take(1).map { it.title }
         )
     }
 

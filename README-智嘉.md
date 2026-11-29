@@ -43,7 +43,7 @@
 
 ## 安装与升级
 
-- 安装包：项目根目录 `科文智嘉-0.26.0.apk`（versionName 0.26.0 / versionCode 85，19.0 MB，只含 arm64-v8a）。
+- 安装包：项目根目录 `科文智嘉-0.27.0.apk`（versionName 0.27.0 / versionCode 88，18.9 MB，只含 arm64-v8a）。
 - 当前是 debug 签名，可直接覆盖 0.20 之后的版本升级，不必卸载；卸载会清掉本机课表、聊天与登录态（课表可以重新登录教务同步）。
 - 构建产物：`app\build\outputs\apk\debug\app-debug.apk`。
 

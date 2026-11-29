@@ -233,6 +233,20 @@ object SelfCheck {
             val p = JwxtClient.parseProfile(html)
             p.name == "李思远" && p.sid == "9926264225" && p.college.contains("人工智能")
         }
+        check("教务页面脱敏") {
+            val html = "<td>姓名：李思远</td><td>身份证号：441481200612293377</td>" +
+                "<td>家庭住址</td><td>广东省梅州市梅江区学子路 18 号</td>" +
+                "<td>手机号：13800138000</td><td>出生日期：2006-12-29</td>" +
+                "<td>银行卡：6222020200112233445</td>"
+            val masked = JwxtClient.redact(html)
+            masked.contains("李思远") && masked.contains("<td>") &&
+                !masked.contains("441481200612293377") &&
+                !masked.contains("广东省") &&
+                !masked.contains("13800138000") &&
+                !masked.contains("2006-12-29") &&
+                !masked.contains("6222020200112233445") &&
+                JwxtClient.redact(masked) == masked
+        }
         check("活动冲突三选一语义") {
             com.campus.arnav.ui.ActivityRecord.KEEP_OLD == 0 &&
                 com.campus.arnav.ui.ActivityRecord.NEW_ONLY == 1 &&

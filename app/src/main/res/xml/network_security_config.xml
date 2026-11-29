@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  明文流量白名单（Android 9+ 生效，Android 7 起同样读取该配置）。
+
+  背景：学校教务系统（正方 jsxsd）目前只有 http 入口，App 必须能对这两个主机发明文请求：
+    - 222.187.129.200:51234 / :51243  外网入口（机房公网地址）
+    - 10.110.225.76:80               内网入口（校园网内 10.x 私网）
+  除这两个主机外一律禁止明文（base-config），避免以后有人顺手往别的地址发明文请求。
+  注意：改这两个地址时，这里要和 data/AuthStore.kt 的 DEFAULT_LAN_BASE / DEFAULT_WAN_BASE 一起改。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">222.187.129.200</domain>
+        <domain includeSubdomains="false">10.110.225.76</domain>
+    </domain-config>
+</network-security-config>

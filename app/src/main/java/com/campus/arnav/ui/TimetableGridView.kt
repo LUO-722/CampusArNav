@@ -323,13 +323,32 @@ class TimetableGridView @JvmOverloads constructor(
             }
             if (c.location.isNotBlank() && blockRect.height() > 50 * density &&
                 ty + 2 * density <= blockRect.bottom - 10 * density) {
-                courseLocPaint.textSize = (if (narrow) 8f else 8.5f) * density
-                canvas.drawText(
-                    c.location.take(if (narrow) 5 else 7),
-                    textLeft,
-                    blockRect.bottom - 5 * density,
-                    courseLocPaint
-                )
+                courseLocPaint.textSize = (if (narrow) 7.2f else 7.8f) * density
+                // 地点宽的时候一行放不下，按字宽抠成两行，从底部往上对齐才不会贴到课名
+                val locAvail = (blockRect.right - 3 * density - textLeft).coerceAtLeast(1f)
+                val locLines = ArrayList<String>()
+                var locRest = c.location
+                // 楼名与房间号拆开：一行放不下时「致广楼 / -303」比硬截字数好看
+                val dash = locRest.lastIndexOf('-')
+                if (dash > 0 && dash < locRest.length - 1 &&
+                    courseLocPaint.measureText(locRest) > locAvail) {
+                    locLines.add(locRest.substring(0, dash))
+                    locLines.add(locRest.substring(dash))
+                    locRest = ""
+                }
+                while (locRest.isNotEmpty() && locLines.size < 2) {
+                    var n = locRest.length
+                    while (n > 0 && courseLocPaint.measureText(locRest.substring(0, n)) > locAvail) n--
+                    if (n <= 0) break
+                    locLines.add(locRest.substring(0, n))
+                    locRest = locRest.substring(n)
+                }
+                val locLineH = 9 * density
+                var locY = blockRect.bottom - 5 * density - (locLines.size - 1) * locLineH
+                for (line in locLines) {
+                    canvas.drawText(line, textLeft, locY, courseLocPaint)
+                    locY += locLineH
+                }
             }
 
             // 示例课角标：默认右上角；若该格还有活动角标，挪到左上角免得叠在一起

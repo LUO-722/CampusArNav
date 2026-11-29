@@ -45,7 +45,7 @@ import com.campus.arnav.ui.titleText
  * 设置页：按「卡片 + 状态徽标」组织，一屏能看完，且没有任何需要用户填的云端配置。
  *
  * 结构：
- *   ① AI 服务 —— 只读状态：内置云端模型 + 断网自动离线
+ *   ① AI 服务 —— 只读状态：云端模型（默认经服务节点）+ 断网自动离线
  *   ② 教务系统（登录 / 同步 / 退出，登录是可选的）
  *   ③ 提醒 / 学期设置 / 数据与诊断
  * 底部固定的「保存设置」只提交学期。
@@ -103,11 +103,12 @@ class SettingsActivity : AppCompatActivity() {
             setPadding(0, dp(6), 0, dp(4))
         })
 
-        // ① AI 服务：内置，界面上不出现任何接口地址 / API Key / 模型配置
+        // ① AI 服务：云端经构建期注入的通道，界面上只展示只读状态（地址可以显示，令牌绝不显示）
         aiBadge = badge(this, "已接入")
         val aiCard = card(this, 18)
         aiCard.addView(cardHeader("AI 服务", aiBadge))
         aiCard.addView(aiInfoRow())
+        aiCard.addView(nodeRow())
         box.addView(aiCard, cardLp())
 
         // ② 教务系统（登录态 / 同步）
@@ -527,12 +528,37 @@ class SettingsActivity : AppCompatActivity() {
             }
         }, LinearLayout.LayoutParams(dp(8), dp(8)).apply { rightMargin = dp(10) })
         val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        texts.addView(textView(this, "云端模型 · 已内置（无需配置）", 14f, color(R.color.text_primary)))
+        val title = if (SettingsStore.proxyConfigured()) {
+            "云端模型 · 经服务节点"
+        } else {
+            "云端模型 · 已内置（无需配置）"
+        }
+        texts.addView(textView(this, title, 14f, color(R.color.text_primary)))
         texts.addView(textView(this, "联网时自动使用，断网时改用本地知识库。", 12f, color(R.color.text_hint)).apply {
             setPadding(0, dp(4), 0, 0)
         })
         row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         return row
+    }
+
+    /** AI 服务卡内的只读节点行：只显示服务节点地址，令牌永远不上屏。 */
+    private fun nodeRow(): LinearLayout {
+        val proxy = BuildConfig.AI_PROXY_BASE.trim()
+        val nodeText = "当前节点：" + proxy.ifBlank { "未配置" }
+        val note = when {
+            proxy.isNotBlank() -> "请求经服务节点转发，App 内不含云端 Key。"
+            BuildConfig.DASHSCOPE_KEY.isNotBlank() -> "开发构建：直连云端，正式包不会包含 Key。"
+            else -> "离线模式（问答走本地知识库）。"
+        }
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        col.addView(captionText(this, nodeText))
+        col.addView(textView(this, note, 12f, color(R.color.text_hint)).apply {
+            setPadding(0, dp(4), 0, 0)
+        })
+        return col
     }
 
     /** ② 地图与定位：清理旧口径的取点数据（二次确认）。 */

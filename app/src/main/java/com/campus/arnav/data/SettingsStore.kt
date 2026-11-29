@@ -7,18 +7,18 @@ import com.campus.arnav.core.NetState
 /**
  * 一次请求要用的通道参数。
  *
- * 只有一条内置通道：阿里云百炼（OpenAI 兼容）。地址 / Key / 模型链都在构建期从
- * local.properties 注入 [BuildConfig]，界面上不暴露、也不需要用户填写。
- *
- * 自建代理字段已经没有任何读写方，本机即使还留着代理地址也不会改道请求；
- * [SettingsStore.clearLegacy] 会把残留一次清掉。
+ * 默认走自建服务节点（代理）：地址是节点根地址，[key] 里是低价值代理令牌，真实云端 Key 只在服务端。
+ * 只有本机调试构建（`ai.dev_direct=true`）才可能直连云端；两者都在构建期从 local.properties 注入
+ * [BuildConfig]，界面不暴露地址、令牌或 Key。
  */
 data class Provider(
     val base: String,
     val key: String,
     val model: String,
     /** 备选模型：主模型 404/429/5xx 时按顺序自动切换（内置通道用）。 */
-    val models: List<String> = emptyList()
+    val models: List<String> = emptyList(),
+    /** true 表示走自建服务节点：此时 [key] 是代理令牌，不是云端 Key。 */
+    val isProxy: Boolean = false
 ) {
     /** 依次尝试的模型链：主模型在前，去重去空。 */
     fun modelChain(): List<String> =
@@ -29,13 +29,14 @@ data class Provider(
 }
 
 /**
- * 通道与提醒 / 学期设置。云端通道在构建期注入，用户侧没有任何 Key / 地址 / 代理可填：
- * 有网自动走内置云端模型，没网自动降级到本机规则 + 离线知识库，功能照常可用。
+ * 通道与提醒 / 学期设置。云端通道在构建期注入，用户侧没有任何 Key / 地址可填：
+ * 有网自动走云端模型（默认经自建服务节点，交付包里只有低价值令牌、没有真实 Key），
+ * 没网自动降级到本机规则 + 离线知识库，功能照常可用。
  *
- * 本机可能残留旧配置：DeepSeek Key、看图 Key、自建代理都曾写在同一份 SharedPreferences 里，
+ * 本机可能残留旧配置：DeepSeek Key、看图 Key、旧版代理都曾写在同一份 SharedPreferences 里，
  * 其中 `ai_proxy_base` 非空会让请求改道到不存在的代理，表现为「云端一直失败、提取不了文字」。
  * [clearLegacy] 用 `legacy_cleared_v1` 标记只跑一次，并从 [builtin] / [vision] / [deepseek]
- * 惰性触发，保证请求发起前旧配置已经清掉。
+ * 惰性触发，保证请求发起前旧配置已经清掉（现在的服务节点走构建期注入，不读这些旧键）。
  */
 object SettingsStore {
 
@@ -50,6 +51,13 @@ object SettingsStore {
     )
 
     private const val LEGACY_FLAG = "legacy_cleared_v1"
+
+    /** 服务节点根地址（构建期注入；界面上只展示地址，从不显示令牌）。 */
+    fun proxyBase(): String = BuildConfig.AI_PROXY_BASE.trim()
+
+    /** 服务节点是否齐全：地址与令牌都有才走代理，否则回落直连或离线。 */
+    fun proxyConfigured(): Boolean =
+        proxyBase().isNotEmpty() && BuildConfig.AI_PROXY_TOKEN.trim().isNotEmpty()
 
     /**
      * 联网搜索用的模型链：
@@ -94,41 +102,45 @@ object SettingsStore {
     }
 
     /**
-     * 看图用的通道：还是内置百炼，但只挂「能看图」的模型。
+     * 看图用的通道：与聊天同一条通道（默认经服务节点），但只挂「能看图」的模型。
      * 文本模型收到图片会直接 400，所以不能走 [modelChain] 那条混排链。
      */
     fun vision(ctx: Context): Provider {
         clearLegacy(ctx)
-        return Provider(
-            BuildConfig.DASHSCOPE_BASE,
-            BuildConfig.DASHSCOPE_KEY,
-            BuildConfig.DASHSCOPE_VISION_MODEL,
-            models = BuildConfig.DASHSCOPE_VISION_MODELS.split(",").map { it.trim() }.filter { it.isNotEmpty() }
-        )
+        val models = BuildConfig.DASHSCOPE_VISION_MODELS.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        return if (proxyConfigured()) {
+            Provider(
+                proxyBase(), BuildConfig.AI_PROXY_TOKEN.trim(),
+                BuildConfig.DASHSCOPE_VISION_MODEL, models, isProxy = true
+            )
+        } else {
+            Provider(BuildConfig.DASHSCOPE_BASE, BuildConfig.DASHSCOPE_KEY, BuildConfig.DASHSCOPE_VISION_MODEL, models)
+        }
     }
 
     /**
-     * 内置云端通道：阿里云百炼（DashScope，OpenAI 兼容）。
-     * Key 在构建时从 local.properties 读入 [BuildConfig]，界面上不暴露地址与 Key。
+     * 云端通道：默认走自建服务节点（代理），只有本机调试构建才直连阿里云百炼。
+     * 优先级：① 节点地址 + 令牌齐全 → 代理；② 否则 `DASHSCOPE_KEY` 非空（dev_direct 构建）→ 直连；
+     * ③ 都没有 → 返回的 Provider 不 ready，上层自动回落离线知识库。
      */
     fun builtin(ctx: Context): Provider {
         clearLegacy(ctx)
-        return Provider(
-            BuildConfig.DASHSCOPE_BASE,
-            BuildConfig.DASHSCOPE_KEY,
-            BuildConfig.DASHSCOPE_MODEL,
-            models = BuildConfig.DASHSCOPE_MODELS.split(",").map { it.trim() }.filter { it.isNotEmpty() }
-        )
+        val models = BuildConfig.DASHSCOPE_MODELS.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        return if (proxyConfigured()) {
+            Provider(proxyBase(), BuildConfig.AI_PROXY_TOKEN.trim(), BuildConfig.DASHSCOPE_MODEL, models, isProxy = true)
+        } else {
+            Provider(BuildConfig.DASHSCOPE_BASE, BuildConfig.DASHSCOPE_KEY, BuildConfig.DASHSCOPE_MODEL, models)
+        }
     }
 
-    /** 设置页显示的通道名；没内置 Key 时如实写离线。 */
-    fun aiApiName(ctx: Context): String = if (BuildConfig.DASHSCOPE_KEY.isBlank()) {
-        "离线知识库（云端通道未内置）"
-    } else {
-        "阿里云百炼 · " + BuildConfig.DASHSCOPE_MODELS.split(",").size + " 个模型自动切换"
+    /** 设置页显示的通道名：代理模式如实写「经服务节点」，没 Key 也没节点时写离线。 */
+    fun aiApiName(ctx: Context): String = when {
+        proxyConfigured() -> "云端模型 · 经服务节点"
+        BuildConfig.DASHSCOPE_KEY.isBlank() -> "离线知识库（云端通道未内置）"
+        else -> "阿里云百炼 · " + BuildConfig.DASHSCOPE_MODELS.split(",").size + " 个模型自动切换"
     }
 
-    /** 是否内置了云端通道（只看有没有 Key，不看当前网络）。 */
+    /** 是否可用云端（服务节点或直连 Key 任一齐全，不看当前网络）。 */
     fun aiApiReady(ctx: Context): Boolean = builtin(ctx).ready()
 
     /** 聊天用的模型：内置云端通道。 */
@@ -144,12 +156,14 @@ object SettingsStore {
     }
 
     /** [searchProvider] 的无 Context 版本：模型链是构建期常量，net 层（[com.campus.arnav.net.LlmClient]）用这个。 */
-    fun searchProvider(): Provider = Provider(
-        BuildConfig.DASHSCOPE_BASE,
-        BuildConfig.DASHSCOPE_KEY,
-        SEARCH_MODELS.first(),
-        models = SEARCH_MODELS.drop(1)
-    )
+    fun searchProvider(): Provider {
+        val models = SEARCH_MODELS
+        return if (proxyConfigured()) {
+            Provider(proxyBase(), BuildConfig.AI_PROXY_TOKEN.trim(), models.first(), models.drop(1), isProxy = true)
+        } else {
+            Provider(BuildConfig.DASHSCOPE_BASE, BuildConfig.DASHSCOPE_KEY, models.first(), models.drop(1))
+        }
+    }
 
     /** 联网搜索的模型顺序（只读，供自检 / 报告引用）。 */
     fun searchModels(): List<String> = SEARCH_MODELS

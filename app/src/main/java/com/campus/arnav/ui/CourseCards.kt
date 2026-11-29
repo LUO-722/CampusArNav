@@ -195,7 +195,7 @@ fun scheduleCard(
     }
 
     if (passed) {
-        card.alpha = 0.40f
+        card.alpha = 0.55f
         name.strikeThrough()
         time.strikeThrough()
     }
@@ -227,7 +227,7 @@ fun buildDayHero(
     val hero = FrameLayout(ctx).apply {
         background = GradientDrawable(
             GradientDrawable.Orientation.TL_BR,
-            intArrayOf(Color.parseColor("#EE8FAE"), Color.parseColor("#8FB6E8"))
+            intArrayOf(Color.parseColor("#DE5F8E"), Color.parseColor("#5B8FD2"))
         ).apply { cornerRadius = ctx.dp(22).toFloat() }
         clipToOutline = true
         elevation = ctx.dp(2).toFloat()
@@ -246,12 +246,26 @@ fun buildDayHero(
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.END
     }
-    right.addView(handText(ctx, weekdayText, 17f, Color.WHITE).apply { gravity = Gravity.END })
+    right.addView(handText(ctx, weekdayText, 16f, Color.WHITE).apply { gravity = Gravity.END })
     if (weekNo > 0) {
-        right.addView(handText(ctx, "第 $weekNo 周", 13f, Color.parseColor("#E6FFFFFF")).apply { gravity = Gravity.END })
+        right.addView(handText(ctx, "第 $weekNo 周", 12f, Color.parseColor("#F2FFFFFF")).apply {
+            gravity = Gravity.END
+            setPadding(0, ctx.dp(4), 0, 0)
+        })
     }
     if (isToday) {
-        right.addView(handText(ctx, "· 今天 ·", 13f, Color.parseColor("#E6FFFFFF")).apply { gravity = Gravity.END })
+        val chip = textView(ctx, "今天", 10.5f, Color.WHITE).apply {
+            background = GradientDrawable().apply {
+                cornerRadius = ctx.dp(9).toFloat()
+                setColor(Color.parseColor("#33FFFFFF"))
+            }
+            setPadding(ctx.dp(7), ctx.dp(2), ctx.dp(7), ctx.dp(3))
+        }
+        val wrap = LinearLayout(ctx).apply { gravity = Gravity.END }
+        wrap.addView(chip, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = ctx.dp(6) })
+        right.addView(wrap)
     }
     hero.addView(right, FrameLayout.LayoutParams(
         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT

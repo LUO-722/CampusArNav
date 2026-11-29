@@ -420,10 +420,47 @@ object JwxtClient {
     }
 
     private fun savePage(dir: java.io.File, name: String, html: String): String? = try {
-        java.io.File(dir, name + ".html").writeText(html)
+        // 落盘前统一脱敏：身份证 / 手机号 / 住址 / 出生日期都不进 files/jwxt
+        java.io.File(dir, name + ".html").writeText(redact(html))
         name + ".html"
     } catch (e: Exception) {
         null
+    }
+
+    // ---- 脱敏：教务页面里的敏感值不落库 ----
+
+    private val ID_NO = Regex("(?<![0-9])[0-9]{17}[0-9Xx](?![0-9])")
+    private val MOBILE = Regex("(?<![0-9])1[3-9][0-9]{9}(?![0-9])")
+    private val BANK_CARD = Regex("(?<![0-9])[0-9]{16,19}(?![0-9])")
+    private val ADDR_LABELS = Regex("家庭(?:现)?住址|家庭地址|现住址")
+    private val BIRTH_LABELS = Regex("出生日期|出生年月")
+
+    /**
+     * 把教务页面里的敏感值换成 `***`：身份证（18 位）、手机号（11 位）、银行卡（16—19 位）、
+     * 家庭住址与出生日期。只替换值，标签结构原样保留，方便对照原文排障。
+     * 没有命中或已经脱敏过的输入原样返回。
+     */
+    internal fun redact(html: String): String {
+        var t = maskLabeled(html, ADDR_LABELS, 200)
+        t = maskLabeled(t, BIRTH_LABELS, 40)
+        t = ID_NO.replace(t, "***")
+        t = MOBILE.replace(t, "***")
+        t = BANK_CARD.replace(t, "***")
+        return t
+    }
+
+    /** 掩掉「标签 + 值」的写法：同格（`家庭住址：xx`）、下一格（`<td>家庭住址</td><td>xx</td>`）、纯文本分隔（`家庭住址 | xx`）。 */
+    private fun maskLabeled(src: String, labels: Regex, maxLen: Int): String {
+        val l = labels.pattern
+        var t = src
+        t = Regex(
+            "($l)(\\s*[:：]?\\s*(?:</[a-zA-Z][^>]*>\\s*)+(?:<[a-zA-Z][^>]*>\\s*))([^<|\\n\\r]{1,$maxLen})"
+        ).replace(t) { "${it.groupValues[1]}${it.groupValues[2]}***" }
+        t = Regex("($l)(\\s*[:：]\\s*)([^<|\\n\\r]{1,$maxLen})")
+            .replace(t) { "${it.groupValues[1]}${it.groupValues[2]}***" }
+        t = Regex("($l)(\\s*\\|\\s*)([^<|\\n\\r]{1,$maxLen})")
+            .replace(t) { "${it.groupValues[1]}${it.groupValues[2]}***" }
+        return t
     }
 
     // ---- 课表：强智 / 正方同一套网格 ----
@@ -750,7 +787,8 @@ object JwxtClient {
             college = pick("院系", "学院", "系部"),
             major = pick("专业"),
             clazz = pick("班级"),
-            raw = toks.joinToString(" | ").take(2000)
+            // 卡片文本里可能混着身份证明、住址，进 JwProfile 前先脱敏
+            raw = redact(toks.joinToString(" | ").take(2000))
         )
     }
 

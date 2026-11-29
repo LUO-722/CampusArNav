@@ -41,6 +41,8 @@ import com.campus.arnav.ui.titleText
  * 登录页：学号 + 密码 + 内网/外网选择，登录教务系统并首次同步课表/考试/成绩。
  *
  * - 内网全天可用；外网入口开放时段 09:00—18:00，时段外只做提示、仍可尝试（已缓存内容照常看）。
+ * - 首次登录前弹一次「登录说明」（http 明文风险、密码只存本机、只同步哪些数据），
+ *   确认后写 `zhijia_login/risk_ack`，之后不再打扰。
  * - 账号密码用 AndroidKeyStore 加密后存本机；勾掉「记住」就不留密码。
  * - 登录成功后会把课表/考试/成绩页面原文存到 filesDir/jwxt/，并尽力解析课表入库。
  */
@@ -374,6 +376,31 @@ class LoginActivity : AppCompatActivity() {
         setStatus(if (bmp == null) "$msg（验证码图片没取到，可点「换一张」重试）" else msg)
     }
 
+    /**
+     * 首次登录前的一次性风险说明：返回 true 表示可以继续登录。
+     *
+     * 确认后写 `zhijia_login/risk_ack`，之后不再弹；点「取消」不写标记、直接中断本次登录，
+     * 下次点「登录并同步」会再问一次（避免学生没看清就同意）。
+     */
+    private fun ensureRiskAck(): Boolean {
+        val sp = getSharedPreferences("zhijia_login", MODE_PRIVATE)
+        if (sp.getBoolean("risk_ack", false)) return true
+        AlertDialog.Builder(this, R.style.Theme_CampusAr_Dialog)
+            .setTitle("登录说明")
+            .setMessage(
+                "1. 登录会用你在教务系统的学号和密码；密码只在本机加密保存，不上传第三方。\n\n" +
+                    "2. 学校教务系统的对外通道目前是 http（未加密），连接会在校园网/运营商网络内传输；建议在校园网内登录。\n\n" +
+                    "3. 登录成功后只同步课表、考试、成绩与基本学籍信息，身份证号与家庭住址不会保存。"
+            )
+            .setPositiveButton("知道了，继续登录") { _, _ ->
+                sp.edit().putBoolean("risk_ack", true).apply()
+                doLogin()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+        return false
+    }
+
     private fun doLogin() {
         if (busy) return
         val acc = accountInput.text.toString().trim()
@@ -390,6 +417,8 @@ class LoginActivity : AppCompatActivity() {
             return
         }
         val captcha = captchaInput?.text?.toString()?.trim() ?: ""
+        // 首次登录先讲清 http 明文与同步范围；点「取消」就停在这里，什么都不发。
+        if (!ensureRiskAck()) return
         busy = true
         loginBtn.isEnabled = false
         loginBtn.text = "连接中…"

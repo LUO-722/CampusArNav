@@ -3,12 +3,18 @@ plugins {
     id 'org.jetbrains.kotlin.android'
 }
 
-// 云端通道（DashScope 的 OpenAI 兼容接口）的 Key 从本机 local.properties 读取，编译期注入 BuildConfig；
-// 界面里不出现任何地址或 Key 的配置项。
+// 云端通道默认走自建服务节点（代理）：编译期从本机 local.properties 读节点地址与低价值代理令牌，
+// 真实云端 Key 只存在服务端，交付包里不含 Key。界面不暴露地址、令牌或 Key。
+//   ai.proxy_base  服务节点根地址，如 http://host:8787/v1
+//   ai.proxy_token 节点令牌（低价值，泄露可随时吊销）
+//   ai.dev_direct  true 时才把 dashscope.key 编进包，仅供本机调试；交付包必须为 false
 def aiProps = new Properties()
 def aiFile = rootProject.file("local.properties")
 if (aiFile.exists()) aiFile.withInputStream { aiProps.load(it) }
-def aiKey = aiProps.getProperty("dashscope.key", System.getenv("DASHSCOPE_KEY") ?: "")
+def aiDevDirect = aiProps.getProperty("ai.dev_direct", "false").trim().equalsIgnoreCase("true")
+def aiProxyBase = aiProps.getProperty("ai.proxy_base", "").trim()
+def aiProxyToken = aiProps.getProperty("ai.proxy_token", "").trim()
+def aiKey = aiDevDirect ? aiProps.getProperty("dashscope.key", System.getenv("DASHSCOPE_KEY") ?: "") : ""
 def aiBase = aiProps.getProperty("dashscope.base", "https://dashscope.aliyuncs.com/compatible-mode/v1")
 def aiModels = aiProps.getProperty("dashscope.models",
         "qwen-max,qwen-plus,qwen-flash,deepseek-v4.1-flash,deepseek-v4-flash-0731,qwen-long")
@@ -22,10 +28,14 @@ android {
         applicationId "com.campus.arnav"
         minSdk 24
         targetSdk 36
-        versionCode 85
-        versionName "0.26.0"
+        versionCode 88
+        versionName "0.27.0"
 
+        // 交付包不含真实 Key：只有 ai.dev_direct=true 的本机调试构建才注入 DASHSCOPE_KEY。
         buildConfigField "String", "DASHSCOPE_KEY", "\"${aiKey}\""
+        buildConfigField "String", "AI_PROXY_BASE", "\"${aiProxyBase}\""
+        buildConfigField "String", "AI_PROXY_TOKEN", "\"${aiProxyToken}\""
+        buildConfigField "boolean", "AI_DIRECT", "${aiDevDirect}"
         buildConfigField "String", "DASHSCOPE_BASE", "\"${aiBase}\""
         buildConfigField "String", "DASHSCOPE_MODEL", "\"${aiModels.split(",")[0].trim()}\""
         buildConfigField "String", "DASHSCOPE_MODELS", "\"${aiModels}\""

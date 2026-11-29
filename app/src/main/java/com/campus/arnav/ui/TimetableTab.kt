@@ -489,7 +489,7 @@ class TimetableTab(private val ctx: Context) : LinearLayout(ctx) {
             breakTip.text = tip.toString()
             breakTip.visibility = VISIBLE
         }
-        subTitle.text = "${ScheduleLogic.semesterName()} · ${ScheduleLogic.totalWeeks()} 周 · 本周第 ${ScheduleLogic.currentWeek()} 周 · 科文作息 8:15—20:40"
+subTitle.text = "${ScheduleLogic.semesterName()} · ${ScheduleLogic.totalWeeks()} 周 · 本周第 ${ScheduleLogic.currentWeek()} 周"
 
         // 整张课表都是示例数据（user 还没登录、也没自己录课）时，顶部提示可以一键去登录
         val allDemo = courses.isNotEmpty() && courses.all { it.source == "demo" }

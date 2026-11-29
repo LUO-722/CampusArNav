@@ -678,9 +678,18 @@ class ChatTab(
         setSending(false)
     }
 
+    /** 上屏前把密钥痕迹擦掉：sk- 开头、Bearer token、Authorization 头。 */
+    private fun scrub(text: String): String {
+        var t = text
+        t = t.replace(Regex("(?i)sk-[A-Za-z0-9_\\-]{8,}"), "***")
+        t = t.replace(Regex("(?i)(Bearer\\s+)[A-Za-z0-9._\\-]{6,}"), "$1***")
+        t = t.replace(Regex("(?i)(Authorization\\s*[:=]\\s*)\\S+"), "$1***")
+        return t
+    }
+
     /** 模型回复常带 Markdown 记号，TextView 不渲染，这里转成干净文本。 */
     private fun plain(s: String): String {
-        var t = s.replace("**", "").replace("__", "")
+        var t = scrub(s).replace("**", "").replace("__", "")
         t = t.replace(Regex("`([^`]*)`"), "$1")
         t = t.replace(Regex("\\[([^\\]]+)]\\([^)]*\\)"), "$1")
         t = t.replace(Regex("(?m)^#{1,6}\\s*"), "")
@@ -859,7 +868,7 @@ class ChatTab(
     }
 
     private fun addLog(text: String) {
-        val tv = textView(ctx, text, 11f, ctx.color(R.color.text_secondary))
+        val tv = textView(ctx, scrub(text), 11f, ctx.color(R.color.text_secondary))
         tv.setPadding(ctx.dp(4), ctx.dp(2), ctx.dp(4), ctx.dp(6))
         msgBox.addView(tv)
         scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }

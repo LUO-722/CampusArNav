@@ -124,13 +124,15 @@ class ProfileTab(
         )
         card.addView(head)
 
-        // 学籍四项一行、共四行，label 淡、value 深
+        // 学籍项先脱敏、再丢掉空值，避免未同步时出现一排「—」
         val rows = listOf(
-            listOf("学号" to p.sid.ifBlank { "未填" }, "性别" to p.gender.ifBlank { "—" }),
-            listOf("院系" to p.college.ifBlank { "未同步" }, "专业" to p.major.ifBlank { "—" }),
-            listOf("班级" to p.clazz.ifBlank { "—" }, "学制" to p.studyLen.ifBlank { "—" }),
-            listOf("入学" to p.enterDate.ifBlank { "—" }, "宿舍" to p.dorm.ifBlank { "—" })
-        )
+            listOf("学号" to p.sid, "性别" to p.gender),
+            listOf("院系" to p.college, "专业" to p.major),
+            listOf("班级" to p.clazz, "学制" to p.studyLen),
+            listOf("入学" to p.enterDate, "宿舍" to p.dorm)
+        ).map { pair ->
+            pair.mapNotNull { (k, v) -> cellValue(v)?.let { k to it } }
+        }.filter { it.isNotEmpty() }
         for (pair in rows) {
             val line = LinearLayout(ctx).apply { orientation = HORIZONTAL }
             for ((i, kv) in pair.withIndex()) {
@@ -722,14 +724,35 @@ class ProfileTab(
                 } catch (e: Exception) {
                     "读取失败：" + (e.message ?: "")
                 }
+                // 默认脱敏预览：身份证、手机号、住址只显示 ***
+                val msg = textView(ctx, maskRaw(content).take(6000), 13f, ctx.color(R.color.text_primary))
+                val note = textView(ctx, "已隐藏身份证、手机号与住址", 11f, ctx.color(R.color.text_hint))
+                    .apply { setPadding(0, ctx.dp(10), 0, 0) }
+                val box = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(ctx.dp(20), ctx.dp(12), ctx.dp(20), ctx.dp(4))
+                    addView(msg)
+                    addView(note)
+                }
+                val scroll = android.widget.ScrollView(ctx).apply { addView(box) }
                 androidx.appcompat.app.AlertDialog.Builder(ctx, R.style.Theme_CampusAr_Dialog)
                     .setTitle(f.name)
-                    .setMessage(content.take(6000))
+                    .setView(scroll)
                     .setPositiveButton("好", null)
                     .show()
             }
             .setNegativeButton("关闭", null)
             .show()
+    }
+
+    /** 教务原文预览脱敏：18 位身份证、11 位手机号、16–19 位长数字、住址行都只留形状。 */
+    private fun maskRaw(text: String): String {
+        var t = text
+        t = t.replace(Regex("\\d{17}[\\dXx]"), "***")
+        t = t.replace(Regex("(?<!\\d)1[3-9]\\d{9}(?!\\d)"), "***")
+        t = t.replace(Regex("(?<!\\d)\\d{16,19}(?!\\d)"), "***")
+        t = t.replace(Regex("(家庭住址|住址|地址)\\s*[:：]?\\s*[^\\n\\t]{2,40}"), "$1：***")
+        return t
     }
 
     private fun textFromHtml(html: String): String {
@@ -743,6 +766,22 @@ class ProfileTab(
             .replace("&nbsp;", " ")
             .replace("&amp;", "&")
         return t.split("\n").map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n")
+    }
+
+    /** 学籍卡取值：空白、null 和占位横线一律不显示；疑似身份证/手机号/住址只显示 ***。 */
+    private fun cellValue(raw: String): String? {
+        val v = raw.trim()
+        if (v.isEmpty() || v.equals("null", ignoreCase = true) || v == "—" || v == "-") return null
+        return maskIfSensitive(v)
+    }
+
+    /** 身份证（18 位，末位可为 X）、11 位手机号、含省/市/区/街道的住址都不上屏。 */
+    private fun maskIfSensitive(v: String): String {
+        val t = v.trim()
+        if (Regex("^\\d{17}[\\dXx]$").matches(t)) return "***"
+        if (Regex("^1[3-9]\\d{9}$").matches(t)) return "***"
+        if (t.length >= 8 && Regex("省|市|区|街道").containsMatchIn(t)) return "***"
+        return t
     }
 
     private fun about() {

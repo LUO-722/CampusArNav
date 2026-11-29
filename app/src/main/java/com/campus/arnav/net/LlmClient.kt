@@ -1,5 +1,6 @@
 package com.campus.arnav.net
 
+import com.campus.arnav.BuildConfig
 import com.campus.arnav.data.ChatMsg
 import com.campus.arnav.data.Provider
 import com.campus.arnav.data.SettingsStore
@@ -13,11 +14,11 @@ import java.net.URL
 import java.nio.charset.StandardCharsets
 
 /**
- * OpenAI 兼容的 Chat Completions 客户端（阿里云百炼，DashScope）。
+ * OpenAI 兼容的 Chat Completions 客户端。默认经自建服务节点（代理）转发，也可直连（仅本机调试构建）。
  * 只用 HttpURLConnection，不引入第三方网络库。
  *
- * 通道参数来自 [Provider]（由 `SettingsStore` 在构建期注入）：请求固定发到内置云端，
- * 用户侧不填地址、不填 Key；失败时上层会回落本机知识库，所以这里的文案只描述现象。
+ * 通道参数来自 [Provider]（由 `SettingsStore` 在构建期注入）：服务节点模式下只带低价值代理令牌，
+ * APK 内不含云端 Key；节点不可达时上层回落本机知识库，所以这里的文案只描述现象、不导出地址与凭据。
  */
 object LlmClient {
 
@@ -27,6 +28,34 @@ object LlmClient {
     private const val VISION_NO_CHANNEL =
         "当前不可用：没有网络，或云端识图通道暂时不通；" +
             "只看图片文字的话，选图后本机 OCR 也能用（离线、不需要网络）。"
+
+    /** 服务节点根地址（构建期注入）；为空表示没有配置服务节点。 */
+    private val proxyBase: String get() = BuildConfig.AI_PROXY_BASE.trim()
+
+    /** 是否经服务节点：Provider 已标记为代理，或地址本身就是节点根地址。 */
+    private fun viaProxy(provider: Provider): Boolean =
+        provider.isProxy || (proxyBase.isNotEmpty() && provider.base.trim().startsWith(proxyBase))
+
+    /** 请求根地址：优先用 Provider 自带的 base；标记了代理但 base 为空时退回节点地址。 */
+    private fun endpoint(provider: Provider): String {
+        val base = endpointBase(provider.base)
+        if (base.isNotEmpty()) return base
+        return if (viaProxy(provider)) endpointBase(proxyBase) else base
+    }
+
+    /**
+     * 请求头里的 Bearer：直连时是云端 Key，服务节点模式下是节点令牌（[Provider.key]）。
+     * 节点模式下即使 key 字段被误填成 `sk-` 开头的云端 Key，也绝不发出去。
+     */
+    private fun authToken(provider: Provider): String {
+        val token = provider.key.trim()
+        if (token.isEmpty()) return ""
+        if (viaProxy(provider) && token.startsWith("sk-")) return ""
+        return token
+    }
+
+    /** 上屏前擦掉 `sk-` 开头的凭据，避免错误信息把 Key 带出去。 */
+    private fun redact(text: String): String = text.replace(Regex("sk-[A-Za-z0-9._-]+"), "sk-***")
 
     open class LlmException(message: String) : Exception(message)
 
@@ -120,7 +149,7 @@ object LlmClient {
     }
 
     private fun postStreamOnce(provider: Provider, body: String, onDelta: (String) -> Unit): String {
-        val base = endpointBase(provider.base)
+        val base = endpoint(provider)
         if (!base.startsWith("http://", true) && !base.startsWith("https://", true)) {
             throw LlmException("云端地址异常，请检查网络后重试。")
         }
@@ -135,7 +164,7 @@ object LlmClient {
             conn.connectTimeout = 20_000
             conn.readTimeout = 60_000
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            val token = provider.key.trim()
+            val token = authToken(provider)
             if (token.isNotEmpty()) conn.setRequestProperty("Authorization", "Bearer $token")
             conn.setRequestProperty("Accept", "text/event-stream")
             OutputStreamWriter(conn.outputStream, StandardCharsets.UTF_8).use { it.write(body) }
@@ -183,7 +212,7 @@ object LlmClient {
     private fun searchChainProvider(provider: Provider): Provider {
         val searchOnly = SettingsStore.searchProvider()
         if (!searchOnly.ready() || searchOnly.modelChain() == provider.modelChain()) return provider
-        return Provider(provider.base, provider.key, searchOnly.model, searchOnly.models)
+        return Provider(provider.base, provider.key, searchOnly.model, searchOnly.models, provider.isProxy)
     }
 
     /** 图片理解：传入 base64（不含 data: 前缀）与 mime。 */
@@ -287,7 +316,7 @@ object LlmClient {
     }
 
     private fun postOnce(provider: Provider, body: String): String {
-        val base = endpointBase(provider.base)
+        val base = endpoint(provider)
         if (!base.startsWith("http://", true) && !base.startsWith("https://", true)) {
             throw LlmException("云端地址异常，请检查网络后重试。")
         }
@@ -303,8 +332,8 @@ object LlmClient {
             conn.connectTimeout = 20_000
             conn.readTimeout = 60_000
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            // 内置通道的 Bearer：Key 由构建期注入，为空时就不发 Authorization 头
-            val token = provider.key.trim()
+            // Bearer：服务节点模式发代理令牌，直连调试构建才发云端 Key；为空就不发这个头
+            val token = authToken(provider)
             if (token.isNotEmpty()) conn.setRequestProperty("Authorization", "Bearer $token")
             conn.setRequestProperty("Accept", "application/json")
             OutputStreamWriter(conn.outputStream, StandardCharsets.UTF_8).use { it.write(body) }
@@ -354,17 +383,17 @@ object LlmClient {
             in 500..599 -> "模型服务暂时不可用"
             else -> "请求失败"
         }
-        val detail = body.take(240).replace(Regex("\\s+"), " ").trim()
+        val detail = redact(body.take(240).replace(Regex("\\s+"), " ").trim())
         return "$hint（HTTP $code）" + if (detail.isNotBlank()) "：$detail" else ""
     }
 
     private fun parseContent(raw: String): String {
         val root = JSONObject(raw)
         root.optJSONObject("error")?.let {
-            throw LlmException("模型接口报错：" + it.optString("message").take(240))
+            throw LlmException("模型接口报错：" + redact(it.optString("message").take(240)))
         }
         val choices = root.optJSONArray("choices")
-            ?: throw LlmException("接口返回格式异常：${raw.take(200)}")
+            ?: throw LlmException(redact("接口返回格式异常：${raw.take(200)}"))
         if (choices.length() == 0) throw LlmException("接口没有返回内容")
         val msg = choices.getJSONObject(0).optJSONObject("message")
             ?: throw LlmException("接口没有 message")

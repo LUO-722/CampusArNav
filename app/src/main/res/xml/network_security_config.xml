@@ -2,11 +2,16 @@
 <!--
   明文流量白名单（Android 9+ 生效，Android 7 起同样读取该配置）。
 
-  背景：学校教务系统（正方 jsxsd）目前只有 http 入口，App 必须能对这两个主机发明文请求：
-    - 222.187.129.200:51234 / :51243  外网入口（机房公网地址）
-    - 10.110.225.76:80               内网入口（校园网内 10.x 私网）
-  除这两个主机外一律禁止明文（base-config），避免以后有人顺手往别的地址发明文请求。
-  注意：改这两个地址时，这里要和 data/AuthStore.kt 的 DEFAULT_LAN_BASE / DEFAULT_WAN_BASE 一起改。
+  两类地址必须放行 http：
+  1. 学校教务系统（正方 jsxsd）目前只有 http 入口：
+       - 222.187.129.200:51234 / :51243  外网入口（机房公网地址）
+       - 10.110.225.76:80               内网入口（校园网内 10.x 私网）
+     改这两个地址时，这里要和 data/AuthStore.kt 的 DEFAULT_LAN_BASE / DEFAULT_WAN_BASE 一起改。
+  2. 云端模型服务节点（proxy/，默认跑在电脑上）：app 里写的是
+       http://172.28.70.71:8787/v1
+     这是局域网明文，同样要被放行；换电脑或换网段时，这里要跟 local.properties 的
+     ai.proxy_base 一起改。127.0.0.1 留给 `adb reverse` 本地联调。
+  除以上地址外一律禁止明文（base-config）。
 -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="false">
@@ -17,5 +22,7 @@
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="false">222.187.129.200</domain>
         <domain includeSubdomains="false">10.110.225.76</domain>
+        <domain includeSubdomains="false">172.28.70.71</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
     </domain-config>
 </network-security-config>

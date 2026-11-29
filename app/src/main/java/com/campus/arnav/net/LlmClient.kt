@@ -161,8 +161,8 @@ object LlmClient {
         try {
             conn.requestMethod = "POST"
             conn.doOutput = true
-            conn.connectTimeout = 20_000
-            conn.readTimeout = 60_000
+            conn.connectTimeout = 6_000
+            conn.readTimeout = 45_000
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
             val token = authToken(provider)
             if (token.isNotEmpty()) conn.setRequestProperty("Authorization", "Bearer $token")
@@ -329,8 +329,8 @@ object LlmClient {
         try {
             conn.requestMethod = "POST"
             conn.doOutput = true
-            conn.connectTimeout = 20_000
-            conn.readTimeout = 60_000
+            conn.connectTimeout = 6_000
+            conn.readTimeout = 45_000
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
             // Bearer：服务节点模式发代理令牌，直连调试构建才发云端 Key；为空就不发这个头
             val token = authToken(provider)

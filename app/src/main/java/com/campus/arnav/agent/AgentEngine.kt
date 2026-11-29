@@ -244,7 +244,7 @@ object AgentEngine {
                 AnswerRules.postProcess(rawReply.ifBlank { "已处理。" })
             } else {
                 // 模型偶尔把 reply 写成数字/乱码（JSON 模式下的偶发故障），不能原样给用户看
-                "这次没生成出可读的回答，再问一次试试；如果一直这样，换一句更具体的问法（例如「明天第 1-2 节有课吗」）。"
+                "这次没答上来，换个说法再问一次就行（比如问「明天第 1-2 节有课吗」）。"
             }
             return Result(honestReply(reply, outcomes), actionLogs, kbHits.map { it.title }, pending)
         }
@@ -252,7 +252,7 @@ object AgentEngine {
         val fallback = cleanText(raw)
         return Result(
             if (AnswerRules.looksLikeAnswer(fallback)) AnswerRules.postProcess(fallback)
-            else "这次没生成出可读的回答，再问一次试试。",
+            else "这次没答上来，再问一次就行。",
             emptyList(), kbHits.map { it.title }
         )
     }
@@ -270,8 +270,8 @@ object AgentEngine {
         val failures = outcomes.withIndex().filter { !it.value.ok }
         if (failures.isEmpty()) return reply
         if (failures.size == outcomes.size) {
-            val reason = failures.joinToString("；") { it.value.message }
-            return "这次没能替你完成动作：$reason。可以直接在 App 里手动加，或者稍后重试。"
+            val reason = failures.joinToString("；") { it.value.message.trim().trimEnd('。', '.', '；', ';') }
+            return "这件事我没办成：$reason。你可以在对应页面手动操作一次，或者稍后再试。"
         }
         val head = if (failures.size == 1) "（有一项动作没有成功）" else "（有 ${failures.size} 项动作没有成功）"
         return buildString {

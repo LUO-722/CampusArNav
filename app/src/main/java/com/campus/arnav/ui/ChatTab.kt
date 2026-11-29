@@ -79,6 +79,7 @@ class ChatTab(
 
     @Volatile
     private var cancelFlag = false
+    private var streamSeq = 0
     private var lastTouchAt = 0L
     private val greeting = "你好，我是智嘉。可以问我校园制度、办事流程、楼栋位置，也能帮你录活动、加课、设闹钟、找自习的地方。"
 
@@ -549,6 +550,7 @@ class ChatTab(
         if (sending) {
             // 「卡住」时给一条活路：再点一次发送 = 取消这次回复，输入框里的字保留
             cancelFlag = true
+            streamSeq++
             setSending(false)
             val b = streamBubble
             if (b != null && b.text.isNullOrBlank()) b.text = "（已取消）"
@@ -568,37 +570,54 @@ class ChatTab(
         cancelFlag = false
         val context = ctx
         streamBubble = addBubble("…", true)
+        val mySeq = ++streamSeq
+        val gotFirst = java.util.concurrent.atomic.AtomicBoolean(false)
         var lastRefresh = 0L
-        // 卡死兜底：100 秒还没回来就自动放开按钮，用户可以重发或取消
+        // 首字超时：云端迟迟不给第一个字时先用本地知识库答，别让「…」一直挂着
         postDelayed({
-            if (sending) {
+            if (sending && mySeq == streamSeq && !gotFirst.get()) {
                 cancelFlag = true
-                setSending(false)
-                ctx.toast("这次回复超时了，可以再点一次「发送」重试")
+                streamSeq++
+                val reply = answerOffline(context, text).replace("\n\n（离线回答）", "")
+                post { if (mySeq == streamSeq) completeOffline(reply + "\n\n（云端这次没响应，先用本地知识库答的）") }
             }
-        }, 100_000L)
+        }, 12_000L)
+        // 总兜底：20 秒还没落答案就先给本地知识库答案，避免气泡一直停在「…」
+        postDelayed({
+            if (sending && mySeq == streamSeq) {
+                cancelFlag = true
+                streamSeq++
+                val reply = answerOffline(context, text).replace("\n\n（离线回答）", "")
+                completeOffline(reply + "\n\n（这次等太久了，先用本地知识库答的）")
+            }
+        }, 20_000L)
         Thread {
             try {
                 if (SettingsStore.chatOnline(context)) {
                     val r = AgentEngine.ask(context, history, text) { visible ->
+                        gotFirst.set(true)
                         val now = System.currentTimeMillis()
                         if (now - lastRefresh >= 40L) {
                             lastRefresh = now
-                            post { if (!cancelFlag && (visible.isEmpty() || com.campus.arnav.agent.AnswerRules.looksLikeAnswer(visible))) showStreaming(visible) }
+                            post {
+                                if (mySeq == streamSeq && !cancelFlag && (visible.isEmpty() || com.campus.arnav.agent.AnswerRules.looksLikeAnswer(visible))) {
+                                    showStreaming(visible)
+                                }
+                            }
                         }
                     }
-                    if (cancelFlag) return@Thread
-                    post { complete(r) }
+                    if (cancelFlag || mySeq != streamSeq) return@Thread
+                    post { if (mySeq == streamSeq) complete(r) }
                 } else {
                     // 没网 / 云端不可用：不报错，直接用本机知识库答（BM25，不联网）
                     val reply = answerOffline(context, text)
-                    post { completeOffline(reply) }
+                    post { if (mySeq == streamSeq) completeOffline(reply) }
                 }
             } catch (e: Exception) {
-                if (cancelFlag) return@Thread
+                if (cancelFlag || mySeq != streamSeq) return@Thread
                 // 断网 / 模型全部限流 / 云端报错：不让对话断在这里，直接用离线知识库答
                 val reply = answerOffline(context, text)
-                post { completeOffline(reply + "\n\n（云端暂时不可用，这里用本地知识库回答）") }
+                post { if (mySeq == streamSeq) completeOffline(reply) }
             }
         }.start()
     }
@@ -614,7 +633,8 @@ class ChatTab(
             emptyList()
         }
         if (hits.isEmpty()) {
-            return "本地知识库里没找到和「$query」相关的内容。换个说法再试，联网后我再查一次。\n\n（离线回答）"
+            return "这个我没查到。可以问得更具体一点，比如「宿舍几点门禁」「补办校园卡找谁」；" +
+                "如果是校外的事（天气、路线、购物），联网时我再帮你查。\n\n（离线回答）"
         }
         val sb = StringBuilder("根据学校知识库：")
         hits.forEachIndexed { i, h ->

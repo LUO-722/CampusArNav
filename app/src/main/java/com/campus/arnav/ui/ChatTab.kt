@@ -63,6 +63,10 @@ class ChatTab(
     private var imeExtra = 0
     private var sending = false
     private var streamBubble: TextView? = null
+    private var typerBubble: TextView? = null
+    private var typerTarget = ""
+    private var typerShown = 0
+    private var typerFinal = false
 
     /** 上一条消息是谁发的：用来决定气泡间距（同侧 4dp、换边 10dp）。 */
     private var lastAssistant: Boolean? = null
@@ -553,13 +557,16 @@ class ChatTab(
             streamSeq++
             setSending(false)
             val b = streamBubble
-            if (b != null && b.text.isNullOrBlank()) b.text = "（已取消）"
+            finishTyperNow()
+            if (b != null) b.text = "（已取消）"
             streamBubble = null
             ctx.toast("已取消这次回复")
             return
         }
         val text = input.text.toString().trim()
         if (text.isEmpty() || viewingHistory) return
+        // 上一条还在逐字显示时又发新消息：把上一条立刻显示完整，避免它一直带光标卡着
+        finishTyperNow()
         input.setText("")
         val first = history.isEmpty()
         addBubble(text, false)
@@ -865,28 +872,94 @@ class ChatTab(
         }
     }
 
-    /** 流式过程中刷新「还没写完」的气泡：文字末尾跟一条玫粉竖条光标（不用三点动画）。 */
-    private fun showStreaming(visible: String) {
-        val b = streamBubble ?: return
-        if (b.parent == null) return
-        val body = if (visible.isBlank()) "…" else plain(visible)
-        // 光标用「▍」字符 + 主色，比画 View 简单，而且会随文字自动换行
-        val sp = SpannableString(body + "▍")
-        sp.setSpan(
-            ForegroundColorSpan(cAccent),
-            body.length, body.length + 1,
-            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-        )
+    /**
+     * 打字机效果：不管网络一次给来多少字，界面每个 tick 只吐 1 个字。
+     * 这样不会「一下子蹦出一大段」，末尾始终跟一条玫粉光标。
+     */
+    private val typer = object : Runnable {
+        override fun run() {
+            val b = typerBubble
+            if (b == null || b.parent == null) {
+                typerBubble = null
+                typerTarget = ""
+                typerShown = 0
+                typerFinal = false
+                return
+            }
+            if (typerShown < typerTarget.length) {
+                typerShown++
+                drawTyping(b, typerShown, false)
+                postDelayed(this, 15L)
+                return
+            }
+            if (typerFinal) {
+                drawTyping(b, typerShown, true)
+                typerBubble = null
+                typerTarget = ""
+                typerShown = 0
+                typerFinal = false
+            } else {
+                // 等网络的下一段；用户取消时气泡会消失，下一轮自然退出
+                postDelayed(this, 60L)
+            }
+        }
+    }
+
+    /** 立刻结束正在逐字显示的气泡（用户取消、或又发了新消息时用）。 */
+    private fun finishTyperNow() {
+        val b = typerBubble ?: return
+        removeCallbacks(typer)
+        if (b.parent != null && typerTarget.isNotEmpty()) b.text = plain(typerTarget)
+        typerBubble = null
+        typerTarget = ""
+        typerShown = 0
+        typerFinal = false
+    }
+
+    private fun drawTyping(b: TextView, shown: Int, done: Boolean) {
+        val full = typerTarget
+        val visible = full.substring(0, shown.coerceIn(0, full.length))
+        val sp = SpannableString(if (done) visible else visible + "▍")
+        if (!done) {
+            sp.setSpan(
+                ForegroundColorSpan(cAccent),
+                visible.length, visible.length + 1,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+        }
         b.text = sp
         scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
     }
 
-    /** 收尾：把流式气泡定稿；没有流式气泡时按普通气泡插入。 */
+    /** 开始/继续一个流式气泡的打字机；网络每来一段只更新目标文本。 */
+    private fun showStreaming(visible: String) {
+        val b = streamBubble ?: return
+        if (b.parent == null) return
+        val body = if (visible.isBlank()) "…" else plain(visible)
+        if (typerBubble !== b) {
+            typerBubble = b
+            typerTarget = body
+            typerShown = 0
+            typerFinal = false
+            removeCallbacks(typer)
+            postDelayed(typer, 15L)
+        } else {
+            // 目标文本只会变长；万一变短（换模型重答）就从当前长度重新对齐
+            typerTarget = body
+            if (typerShown > body.length) typerShown = body.length
+        }
+    }
+
+    /** 收尾：把目标文本交给打字机继续吐完；没有流式气泡时按普通气泡插入。 */
     private fun markStreaming(text: String) {
         val b = streamBubble
         if (b != null && b.parent != null) {
-            b.text = plain(text)
-            scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
+            typerBubble = b
+            typerTarget = plain(text)
+            if (typerShown > typerTarget.length) typerShown = typerTarget.length
+            typerFinal = true
+            removeCallbacks(typer)
+            post(typer)
         } else {
             addBubble(text, true)
         }

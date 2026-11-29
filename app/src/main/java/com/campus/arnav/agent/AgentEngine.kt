@@ -135,9 +135,9 @@ object AgentEngine {
             LlmClient.chat(provider, msgs, jsonMode = true, search = web)
         }.getOrNull()
         if (retry != null && retry !== raw) {
-            return handle(ctx, retry, kbHits)
+            return handle(ctx, retry, kbHits, userText)
         }
-        return handle(ctx, raw, kbHits)
+        return handle(ctx, raw, kbHits, userText)
     }
 
     /** 聊天页发图片：走内置云端模型的视觉通道（与聊天同一通道，不单独配置），其余流程与 [ask] 一致。 */
@@ -152,7 +152,7 @@ object AgentEngine {
         val kbHits = KbIndex.search(ctx, userText, 4)
         val system = buildSystem(ctx, kbHits, false)
         val raw = LlmClient.visionChat(provider, system, history, userText, imageBase64)
-        return handle(ctx, raw, kbHits)
+        return handle(ctx, raw, kbHits, userText)
     }
 
     /**
@@ -224,7 +224,7 @@ object AgentEngine {
         return system
     }
 
-    private fun handle(ctx: Context, raw: String, kbHits: List<KbIndex.Hit>): Result {
+    private fun handle(ctx: Context, raw: String, kbHits: List<KbIndex.Hit>, userText: String): Result {
         val parsed = parse(raw)
         val actionLogs = ArrayList<String>()
         val outcomes = ArrayList<ActionExecutor.Outcome>()
@@ -242,21 +242,44 @@ object AgentEngine {
                 }
             }
             val rawReply = parsed.optString("reply")
-            val reply = if (AnswerRules.looksLikeAnswer(rawReply)) {
+            val reply = if (AnswerRules.looksLikeAnswer(rawReply) && !isEcho(rawReply, userText)) {
                 AnswerRules.postProcess(rawReply.ifBlank { "已处理。" })
             } else {
-                // 模型偶尔把 reply 写成数字/乱码（JSON 模式下的偶发故障），不能原样给用户看
-                "这次没答上来，换个说法再问一次就行（比如问「明天第 1-2 节有课吗」）。"
+                // 模型偶尔把 reply 写成数字/乱码/原样复述问题 —— 换成知识库里的实际内容
+                kbFallback(kbHits)
             }
             return Result(honestReply(reply, outcomes), actionLogs, kbHits.map { it.title }, pending)
         }
         // 模型没按 JSON 返回时，退化为纯文本回答
         val fallback = cleanText(raw)
         return Result(
-            if (AnswerRules.looksLikeAnswer(fallback)) AnswerRules.postProcess(fallback)
-            else "这次没答上来，再问一次就行。",
+            if (AnswerRules.looksLikeAnswer(fallback) && !isEcho(fallback, userText)) AnswerRules.postProcess(fallback)
+            else kbFallback(kbHits),
             emptyList(), kbHits.map { it.title }
         )
+    }
+
+    /** 模型把用户的问题原样（或几乎原样）当答案返回时的判定。 */
+    private fun isEcho(reply: String, question: String): Boolean {
+        val a = reply.replace(Regex("[\\s，。！？、,.!?：:；;“”\"'（）()]"), "").lowercase()
+        val b = question.replace(Regex("[\\s，。！？、,.!?：:；;“”\"'（）()]"), "").lowercase()
+        if (a.isEmpty() || b.isEmpty()) return false
+        if (a == b) return true
+        // 只回了一个词，且这个词就是问题的一部分（例如问「致广楼」，答「致广楼」）
+        if (a.length <= b.length && b.contains(a) && a.length.toDouble() / b.length >= 0.6) return true
+        return false
+    }
+
+    /** 模型没给出可用回答时，用知识库最相关的一条兜底，至少别只复述问题。 */
+    private fun kbFallback(kbHits: List<KbIndex.Hit>): String {
+        if (kbHits.isEmpty()) {
+            return "这个我没查到。换个更具体的问法再试一次，比如把楼名、部门或时间说清楚一点。"
+        }
+        val h = kbHits.first()
+        val body = h.text.trim().replace(Regex("\\s+"), " ")
+            .split("。").map { it.trim() }.filter { it.isNotEmpty() }.take(2).joinToString("。")
+        val clean = if (body.isBlank()) h.text.trim().take(120) else "$body。"
+        return "知识库里相关的是《${h.title}》：$clean"
     }
 
     /**

@@ -664,8 +664,8 @@ class ChatTab(
         if (r.actions.isNotEmpty()) {
             addLog(r.actions.joinToString("\n") { "· $it" })
         }
-        if (r.sources.isNotEmpty()) {
-            addLog("依据：" + r.sources.joinToString("、"))
+        if (r.sources.isNotEmpty() && !r.reply.contains("（来源：") && !r.reply.contains("（离线回答）")) {
+            addLog("依据：" + r.sources.distinct().take(2).joinToString("、"))
         }
         history.add(ChatMsg("assistant", r.reply))
         ChatStore.add(ctx, sessionId, ChatMsg("assistant", r.reply))

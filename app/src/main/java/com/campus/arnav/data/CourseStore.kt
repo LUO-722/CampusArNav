@@ -3,6 +3,7 @@ package com.campus.arnav.data
 import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
+import android.database.sqlite.SQLiteDatabase
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -161,19 +162,38 @@ object CourseStore {
     fun activitiesOn(ctx: Context, date: String): List<Activity> =
         activities(ctx).filter { it.date == date }
 
-    private fun readActivity(c: Cursor): Activity = Activity(
+    /** 读一列 TEXT；老库里还没有这一列（迁移没跑到）时按空串处理，别让读活动崩掉。 */
+    private fun Cursor.str(name: String): String {
+        val i = getColumnIndex(name)
+        return if (i < 0) "" else (getString(i) ?: "")
+    }
+
+    /** 从游标读一条活动；internal 给离线自检的临时库用，避免自检碰用户真实库。 */
+    internal fun readActivity(c: Cursor): Activity = Activity(
         id = c.getLong(c.getColumnIndexOrThrow("_id")),
         title = c.getString(c.getColumnIndexOrThrow("title")),
-        date = c.getString(c.getColumnIndexOrThrow("date")),
-        startTime = c.getString(c.getColumnIndexOrThrow("start_time")) ?: "",
-        endTime = c.getString(c.getColumnIndexOrThrow("end_time")) ?: "",
-        location = c.getString(c.getColumnIndexOrThrow("location")) ?: "",
-        note = c.getString(c.getColumnIndexOrThrow("note")) ?: "",
+        date = c.str("date"),
+        startTime = c.str("start_time"),
+        endTime = c.str("end_time"),
+        location = c.str("location"),
+        note = c.str("note"),
         conflict = c.getInt(c.getColumnIndexOrThrow("conflict")) == 1,
-        source = c.getString(c.getColumnIndexOrThrow("source")) ?: "zhijia"
+        source = c.getString(c.getColumnIndexOrThrow("source")) ?: "zhijia",
+        signupStart = c.str("signup_start"),
+        signupEnd = c.str("signup_end"),
+        endDate = c.str("end_date")
     )
 
-    fun addActivity(ctx: Context, a: ActivityDraft, conflict: Boolean, source: String = "zhijia"): Long {
+    fun addActivity(ctx: Context, a: ActivityDraft, conflict: Boolean, source: String = "zhijia"): Long =
+        insertActivity(db(ctx), a, conflict, source)
+
+    /** 落库实现：自检用临时库直接调它，跑的是与线上同一条路径。 */
+    internal fun insertActivity(
+        d: SQLiteDatabase,
+        a: ActivityDraft,
+        conflict: Boolean,
+        source: String = "zhijia"
+    ): Long {
         val v = ContentValues().apply {
             put("title", a.title.ifBlank { "未命名活动" })
             put("date", a.date)
@@ -183,15 +203,21 @@ object CourseStore {
             put("note", listOf(a.organizer, a.note).filter { it.isNotBlank() }.joinToString(" · "))
             put("conflict", if (conflict) 1 else 0)
             put("source", source)
+            put("signup_start", a.signupStart)
+            put("signup_end", a.signupEnd)
+            put("end_date", a.endDate)
         }
-        return db(ctx).insert("activities", null, v)
+        return d.insert("activities", null, v)
     }
 
     fun deleteActivity(ctx: Context, id: Long) {
         db(ctx).delete("activities", "_id=?", arrayOf(id.toString()))
     }
 
-    fun updateActivity(ctx: Context, id: Long, a: ActivityDraft, conflict: Boolean) {
+    fun updateActivity(ctx: Context, id: Long, a: ActivityDraft, conflict: Boolean) =
+        updateActivityRow(db(ctx), id, a, conflict)
+
+    internal fun updateActivityRow(d: SQLiteDatabase, id: Long, a: ActivityDraft, conflict: Boolean) {
         val v = ContentValues().apply {
             put("title", a.title.ifBlank { "未命名活动" })
             put("date", a.date)
@@ -200,8 +226,11 @@ object CourseStore {
             put("location", a.location)
             put("note", listOf(a.organizer, a.note).filter { it.isNotBlank() }.joinToString(" · "))
             put("conflict", if (conflict) 1 else 0)
+            put("signup_start", a.signupStart)
+            put("signup_end", a.signupEnd)
+            put("end_date", a.endDate)
         }
-        db(ctx).update("activities", v, "_id=?", arrayOf(id.toString()))
+        d.update("activities", v, "_id=?", arrayOf(id.toString()))
     }
 
     // ---- 演示课表 ----
@@ -316,7 +345,10 @@ object CourseStore {
                     endTime = en,
                     location = o.optString("location"),
                     organizer = o.optString("organizer"),
-                    note = o.optString("note")
+                    note = o.optString("note"),
+                    signupStart = o.optString("signupStart", o.optString("signup_start")),
+                    signupEnd = o.optString("signupEnd", o.optString("signup_end")),
+                    endDate = o.optString("endDate", o.optString("end_date"))
                 ),
                 conflict = false,
                 source = "import"
@@ -349,6 +381,10 @@ object CourseStore {
                 put("end", a.endTime)
                 put("location", a.location)
                 put("note", a.note)
+                // 报名起止与活动结束日期（v4）：不写会丢信息，导入端按同一套键名读回。
+                put("signupStart", a.signupStart)
+                put("signupEnd", a.signupEnd)
+                put("endDate", a.endDate)
             })
         }
         return JSONObject().apply {

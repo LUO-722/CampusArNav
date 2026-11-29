@@ -509,41 +509,36 @@ class ZhijiaTab(
                     LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 )
                 addView(head)
-                val whenText = if (d.startTime.isBlank()) {
-                    if (d.date.isBlank()) "时间待定" else "${d.date}  时间待定"
-                } else {
-                    "${d.date}  ${d.startTime}-${d.endTime}"
+
+                // 状态胶囊：待补活动日期 / 仅截止日期 / 报名中 / 报名已截止
+                val chips = statusChips(d)
+                if (chips.isNotEmpty()) {
+                    val chipRow = LinearLayout(ctx).apply {
+                        orientation = HORIZONTAL
+                        setPadding(0, ctx.dp(2), 0, ctx.dp(2))
+                    }
+                    for (t in chips) {
+                        chipRow.addView(
+                            statusChip(t),
+                            LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.WRAP_CONTENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT
+                            ).apply { rightMargin = ctx.dp(6) }
+                        )
+                    }
+                    addView(chipRow)
                 }
-                addView(
-                    textView(ctx, whenText, 12.5f, ctx.color(R.color.text_secondary))
-                        .apply { setPadding(0, ctx.dp(6), 0, 0) }
-                )
+
+                addSection("活动", activitySpan(d), R.color.text_primary)
+                val signup = signupSpan(d)
+                if (signup != null) addSection("报名", signup, R.color.text_primary)
                 val place = listOf(d.location, d.organizer).filter { it.isNotBlank() }.joinToString(" · ")
-                if (place.isNotBlank()) {
-                    addView(
-                        textView(ctx, place, 12.5f, ctx.color(R.color.text_secondary))
-                            .apply { setPadding(0, ctx.dp(4), 0, 0) }
-                    )
-                }
-                if (d.note.isNotBlank()) {
-                    addView(
-                        textView(ctx, d.note, 12f, ctx.color(R.color.text_hint))
-                            .apply { setPadding(0, ctx.dp(4), 0, 0) }
-                    )
-                }
-                if (d.evidence.isNotBlank()) {
-                    addView(
-                        textView(ctx, "图上原文：${d.evidence}", 11.5f, ctx.color(R.color.text_hint))
-                            .apply {
-                                setPadding(0, ctx.dp(6), 0, 0)
-                                maxLines = 1
-                                ellipsize = TextUtils.TruncateAt.END
-                            }
-                    )
-                }
+                if (place.isNotBlank()) addSection("地点", place, R.color.text_secondary)
+                if (d.evidence.isNotBlank()) addSection("原文", d.evidence, R.color.text_hint, oneLine = true)
+                if (d.note.isNotBlank()) addSection("备注", d.note, R.color.text_hint)
                 addView(
                     textView(ctx, "点卡片可修改", 11.5f, ctx.color(R.color.text_hint))
-                        .apply { setPadding(0, ctx.dp(6), 0, 0) }
+                        .apply { setPadding(0, ctx.dp(4), 0, 0) }
                 )
             }
             c.setOnClickListener { editDraft(i) }
@@ -580,49 +575,196 @@ class ZhijiaTab(
             ctx, "修改活动",
             listOf(
                 "活动名" to d.title,
-                "日期 yyyy-MM-dd" to d.date,
-                "开始 HH:mm" to d.startTime,
-                "结束 HH:mm" to d.endTime,
+                "活动开始日期（yyyy-MM-dd）" to d.date,
+                "活动结束日期（可空）" to d.endDate,
+                "开始（HH:mm）" to d.startTime,
+                "结束（HH:mm）" to d.endTime,
                 "地点" to d.location,
                 "主办方" to d.organizer,
+                "报名开始（yyyy-MM-dd HH:mm，可空）" to d.signupStart,
+                "报名截止（yyyy-MM-dd HH:mm，可空）" to d.signupEnd,
                 "备注" to d.note
             )
         ) { v ->
-            val nd = d.copy(
-                title = v.getOrNull(0).orEmpty().trim().ifBlank { d.title },
-                date = v.getOrNull(1).orEmpty().trim(),
-                startTime = v.getOrNull(2).orEmpty().trim(),
-                endTime = v.getOrNull(3).orEmpty().trim(),
-                location = v.getOrNull(4).orEmpty(),
-                organizer = v.getOrNull(5).orEmpty(),
-                note = v.getOrNull(6).orEmpty()
-            )
-            val parsed = ScheduleLogic.parseDate(nd.date.ifBlank { CourseStore.today() })
-            if (parsed == null) {
-                ctx.toast("日期格式应为 yyyy-MM-dd")
+            val title = v.getOrNull(0).orEmpty().trim().ifBlank { d.title }
+            val rawDate = v.getOrNull(1).orEmpty().trim()
+            val rawEnd = v.getOrNull(2).orEmpty().trim()
+            val st0 = v.getOrNull(3).orEmpty().trim()
+            val en0 = v.getOrNull(4).orEmpty().trim()
+            val startDate = if (rawDate.isBlank()) null else ScheduleLogic.parseDate(rawDate)
+            if (rawDate.isNotBlank() && startDate == null) {
+                ctx.toast("开始日期格式应为 yyyy-MM-dd")
                 return@inputForm
             }
-            if ((nd.startTime.isNotBlank() && !ScheduleLogic.validClock(nd.startTime)) ||
-                (nd.endTime.isNotBlank() && !ScheduleLogic.validClock(nd.endTime))
+            val endDate = if (rawEnd.isBlank()) null else ScheduleLogic.parseDate(rawEnd)
+            if (rawEnd.isNotBlank() && endDate == null) {
+                ctx.toast("结束日期格式应为 yyyy-MM-dd")
+                return@inputForm
+            }
+            if (startDate != null && endDate != null && endDate.before(startDate)) {
+                ctx.toast("结束日期不能早于开始日期")
+                return@inputForm
+            }
+            if ((st0.isNotBlank() && !ScheduleLogic.validClock(st0)) ||
+                (en0.isNotBlank() && !ScheduleLogic.validClock(en0))
             ) {
                 ctx.toast("时间格式应为 HH:mm")
                 return@inputForm
             }
-            val st = normClock(nd.startTime)
-            val en = normClock(nd.endTime)
+            val st = normClock(st0)
+            val en = normClock(en0)
             if (st.isNotBlank() && en.isNotBlank() &&
                 ScheduleLogic.toMinutes(en) <= ScheduleLogic.toMinutes(st)
             ) {
                 ctx.toast("结束时间应晚于开始时间")
                 return@inputForm
             }
-            drafts[i] = nd.copy(
-                date = ScheduleLogic.formatDate(parsed),
+            val s1 = normMoment(v.getOrNull(7).orEmpty())
+            val s2 = normMoment(v.getOrNull(8).orEmpty())
+            if (s1 == null || s2 == null) {
+                ctx.toast("报名时间格式应为 yyyy-MM-dd HH:mm")
+                return@inputForm
+            }
+            if (s1.isNotBlank() && s2.isNotBlank() && s2.compareTo(s1) < 0) {
+                ctx.toast("报名开始不能晚于报名截止")
+                return@inputForm
+            }
+            drafts[i] = d.copy(
+                title = title,
+                date = startDate?.let { ScheduleLogic.formatDate(it) } ?: "",
+                endDate = endDate?.let { ScheduleLogic.formatDate(it) } ?: "",
                 startTime = st,
-                endTime = en
+                endTime = en,
+                location = v.getOrNull(5).orEmpty(),
+                organizer = v.getOrNull(6).orEmpty(),
+                signupStart = s1,
+                signupEnd = s2,
+                note = v.getOrNull(9).orEmpty()
             )
             renderDrafts()
         }
+    }
+
+    /** 「活动」段：开始日期（跨天用 — 连接）+ 起止时间；日期没读到就明确说待确认。 */
+    private fun activitySpan(d: ActivityDraft): String {
+        val clock = when {
+            d.startTime.isBlank() && d.endTime.isBlank() -> ""
+            d.startTime.isBlank() -> "${d.endTime} 结束"
+            d.endTime.isBlank() -> "${d.startTime} 开始"
+            else -> "${d.startTime}-${d.endTime}"
+        }
+        if (d.date.isBlank()) {
+            return if (clock.isBlank()) "活动日期待确认" else "活动日期待确认  $clock"
+        }
+        val day = if (d.endDate.isNotBlank() && d.endDate != d.date) {
+            "${d.date} — ${d.endDate}"
+        } else d.date
+        return if (clock.isBlank()) day else "$day  $clock"
+    }
+
+    /** 「报名」段：起止时间；只有截止时写「截止 MM-dd HH:mm」。 */
+    private fun signupSpan(d: ActivityDraft): String? {
+        val s = d.signupStart
+        val e = d.signupEnd
+        if (s.isBlank() && e.isBlank()) return null
+        return when {
+            s.isBlank() -> "截止 ${shortMoment(e)}"
+            e.isBlank() -> "${shortMoment(s)} 开始报名"
+            else -> "${shortMoment(s)} — ${shortMoment(e)}"
+        }
+    }
+
+    /** "2026-12-05 18:00" → "12-05 18:00"；其余原样。 */
+    private fun shortMoment(v: String): String =
+        if (v.length >= 16) v.substring(5, 16) else v
+
+    /** 状态胶囊文案：日期待补优先，其次报名状态。 */
+    private fun statusChips(d: ActivityDraft): List<String> {
+        val out = ArrayList<String>()
+        if (d.date.isBlank()) {
+            out.add(if (d.signupEnd.isNotBlank()) "仅截止日期" else "待补活动日期")
+        }
+        val now = System.currentTimeMillis()
+        val endAt = parseMoment(d.signupEnd)
+        val startAt = parseMoment(d.signupStart)
+        if (endAt != null) {
+            out.add(
+                when {
+                    now > endAt -> "报名已截止"
+                    startAt != null && now < startAt -> "报名未开始"
+                    else -> "报名中"
+                }
+            )
+        }
+        return out
+    }
+
+    /** 状态胶囊：10.5sp accent_ink 字、accent_soft 底、圆角胶囊。 */
+    private fun statusChip(text: String): TextView =
+        textView(ctx, text, 10.5f, ctx.color(R.color.accent_ink)).apply {
+            background = rounded(ctx, ctx.color(R.color.accent_soft), 999)
+            setPadding(ctx.dp(8), ctx.dp(2), ctx.dp(8), ctx.dp(2))
+        }
+
+    /** 卡片里一行「小标签 + 内容」。 */
+    private fun LinearLayout.addSection(
+        label: String,
+        value: String,
+        colorRes: Int,
+        oneLine: Boolean = false
+    ) {
+        val row = LinearLayout(ctx).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.TOP
+            setPadding(0, ctx.dp(4), 0, 0)
+        }
+        row.addView(
+            textView(ctx, label, 12f, ctx.color(R.color.text_hint)).apply {
+                setPadding(0, ctx.dp(1), 0, 0)
+            },
+            LinearLayout.LayoutParams(ctx.dp(34), ViewGroup.LayoutParams.WRAP_CONTENT)
+        )
+        val v = textView(ctx, value, 12.5f, ctx.color(colorRes))
+        if (oneLine) {
+            v.maxLines = 1
+            v.ellipsize = TextUtils.TruncateAt.END
+        }
+        row.addView(v, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        addView(row)
+    }
+
+    /** 报名时间归一：允许 yyyy-MM-dd 或 yyyy-MM-dd HH:mm；空串返回空；非法返回 null。 */
+    private fun normMoment(raw: String): String? {
+        val s = raw.trim().replace('／', '/').replace('/', '-').replace('：', ':')
+        if (s.isBlank()) return ""
+        val dateStr = s.substring(0, minOf(10, s.length))
+        val date = ScheduleLogic.parseDate(dateStr) ?: return null
+        val day = ScheduleLogic.formatDate(date)
+        val rest = s.removePrefix(dateStr).trim()
+        if (rest.isBlank()) return day
+        val clock = ScheduleLogic.normalizeClock(rest) ?: return null
+        return "$day $clock"
+    }
+
+    /** "yyyy-MM-dd HH:mm"（或只有日期）→ 毫秒；只有日期时按当天 23:59 算。 */
+    private fun parseMoment(v: String): Long? {
+        if (v.isBlank()) return null
+        val date = ScheduleLogic.parseDate(v.take(10)) ?: return null
+        val hm = if (v.length >= 16) v.substring(11, 16) else ""
+        val cal = java.util.Calendar.getInstance().apply {
+            time = date
+            if (hm.isNotBlank() && ScheduleLogic.validClock(hm)) {
+                val p = hm.split(":")
+                set(java.util.Calendar.HOUR_OF_DAY, p[0].toInt())
+                set(java.util.Calendar.MINUTE, p[1].toInt())
+            } else {
+                set(java.util.Calendar.HOUR_OF_DAY, 23)
+                set(java.util.Calendar.MINUTE, 59)
+            }
+            set(java.util.Calendar.SECOND, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        return cal.timeInMillis
     }
 
     /** "9:00" → "09:00"；空/非法原样返回。 */
@@ -660,10 +802,11 @@ class ZhijiaTab(
             return
         }
         val d = list[idx]
-        val parsed = ScheduleLogic.parseDate(d.date.ifBlank { CourseStore.today() })
+        val parsed = if (d.date.isBlank()) null else ScheduleLogic.parseDate(d.date)
         if (parsed == null) {
-            stat[3]++
-            saveQueue(list, idx + 1, stat)
+            // 只有报名截止没有活动日期时，不拿今天或报名截止顶替，先让用户补日期
+            ctx.toast("这条只识别到报名截止，请先补活动日期")
+            editDraft(drafts.indexOfFirst { it === d }.coerceAtLeast(0))
             return
         }
         val date = ScheduleLogic.formatDate(parsed)
@@ -686,13 +829,18 @@ class ZhijiaTab(
             return
         }
         // 录进课表：无冲突直接落库；有冲突弹「两个同时录入 / 保留原课程表日程 / 只保存最新日程」
+        val origIdx = drafts.indexOfFirst { it === d }.coerceAtLeast(0)
         ActivityRecord.record(ctx, nd, source = "zhijia") { r ->
             when (r) {
                 ActivityRecord.KEEP_OLD -> stat[1]++
                 ActivityRecord.NEW_ONLY -> stat[2]++
+                ActivityRecord.DATE_MISSING -> {
+                    ctx.toast("这条只识别到报名截止，请先补活动日期")
+                    editDraft(origIdx)
+                }
                 else -> stat[0]++
             }
-            saveQueue(list, idx + 1, stat)
+            if (r != ActivityRecord.DATE_MISSING) saveQueue(list, idx + 1, stat)
         }
     }
 

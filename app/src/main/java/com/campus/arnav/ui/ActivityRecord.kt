@@ -24,6 +24,12 @@ object ActivityRecord {
     const val NEW_ONLY = 1
     const val BOTH = 2
 
+    /**
+     * 没有活动日期（常见于只识别到报名截止时间）时的返回码。
+     * 不落库、不拿报名截止日期顶替，交给界面引导用户补日期。
+     */
+    const val DATE_MISSING = -2
+
     /** 与某天某段时间重叠的课程。 */
     fun courseClashes(ctx: Context, date: String, start: String, end: String): List<Course> {
         if (date.isBlank() || start.isBlank() || end.isBlank()) return emptyList()
@@ -73,6 +79,12 @@ object ActivityRecord {
         source: String = "zhijia",
         onDone: (result: Int) -> Unit
     ) {
+        // 活动日期必须是真的日期：只有报名截止、没有活动日期时不能瞎猜今天
+        if (draft.date.isBlank() || ScheduleLogic.parseDate(draft.date) == null) {
+            ctx.toast("缺少活动日期，请先补上活动日期")
+            onDone(DATE_MISSING)
+            return
+        }
         val courses = courseClashes(ctx, draft.date, draft.startTime, draft.endTime)
         val acts = activityClashes(ctx, draft.date, draft.startTime, draft.endTime)
         if (courses.isEmpty() && acts.isEmpty()) {

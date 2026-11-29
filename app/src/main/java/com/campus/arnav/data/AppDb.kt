@@ -5,7 +5,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
 class AppDb private constructor(ctx: Context) :
-    SQLiteOpenHelper(ctx.applicationContext, "zhijia.db", null, 3) {
+    SQLiteOpenHelper(ctx.applicationContext, "zhijia.db", null, 4) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -25,19 +25,7 @@ class AppDb private constructor(ctx: Context) :
                 week_text TEXT DEFAULT ''
             )"""
         )
-        db.execSQL(
-            """CREATE TABLE activities(
-                _id INTEGER PRIMARY KEY AUTOINCREMENT,
-                title TEXT NOT NULL,
-                date TEXT NOT NULL,
-                start_time TEXT DEFAULT '',
-                end_time TEXT DEFAULT '',
-                location TEXT DEFAULT '',
-                note TEXT DEFAULT '',
-                conflict INTEGER DEFAULT 0,
-                source TEXT DEFAULT 'zhijia'
-            )"""
-        )
+        createActivitySchema(db)
         db.execSQL(
             """CREATE TABLE course_skips(
                 _id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -95,6 +83,9 @@ class AppDb private constructor(ctx: Context) :
         // v2 → v3：聊天消息按会话拆分（历史消息全部归入 legacy 会话）
         // 迁移失败不能让用户闪退：吞掉异常，后面 ChatStore 会再调 repairChats 兜一次
         if (oldVersion < 3) runCatching { migrateChatV3(db) }
+        // v3 → v4：活动表加「报名起止 / 活动结束日期」三列。老库缺列时 CourseStore 按空串读，
+        // 所以这里是尽力而为的 ALTER，失败也不能让用户开不了 App。
+        if (oldVersion < 4) runCatching { migrateActivityV4(db) }
     }
 
     companion object {
@@ -117,6 +108,40 @@ class AppDb private constructor(ctx: Context) :
                 )"""
             )
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_chat_sid ON chats(sid)")
+        }
+
+        /**
+         * 活动表（v4）：报名起止 signup_start/signup_end + 活动结束日期 end_date。
+         * 与 onUpgrade 的 ALTER 共用同一段 DDL 说明，避免两处结构漂移。
+         */
+        internal fun createActivitySchema(db: SQLiteDatabase) {
+            db.execSQL(
+                """CREATE TABLE IF NOT EXISTS activities(
+                    _id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title TEXT NOT NULL,
+                    date TEXT NOT NULL,
+                    start_time TEXT DEFAULT '',
+                    end_time TEXT DEFAULT '',
+                    location TEXT DEFAULT '',
+                    note TEXT DEFAULT '',
+                    conflict INTEGER DEFAULT 0,
+                    source TEXT DEFAULT 'zhijia',
+                    signup_start TEXT DEFAULT '',
+                    signup_end TEXT DEFAULT '',
+                    end_date TEXT DEFAULT ''
+                )"""
+            )
+        }
+
+        /**
+         * v3 → v4 迁移：给老 activities 表补三列。重复执行安全（列已存在时 ALTER 抛错被吞）。
+         * 补完再走一遍 [createActivitySchema]，极老的库连表都没有时也能补上。
+         */
+        internal fun migrateActivityV4(db: SQLiteDatabase) {
+            runCatching { db.execSQL("ALTER TABLE activities ADD COLUMN signup_start TEXT DEFAULT ''") }
+            runCatching { db.execSQL("ALTER TABLE activities ADD COLUMN signup_end TEXT DEFAULT ''") }
+            runCatching { db.execSQL("ALTER TABLE activities ADD COLUMN end_date TEXT DEFAULT ''") }
+            createActivitySchema(db)
         }
 
         /** 聊天表结构修复：老库缺表、缺 sid 列、缺索引时补齐（幂等，失败也不抛）。 */

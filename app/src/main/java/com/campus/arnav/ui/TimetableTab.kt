@@ -462,10 +462,11 @@ class TimetableTab(private val ctx: Context) : LinearLayout(ctx) {
         val skips = HashSet<Long>()
         for (wd in 1..7) skips.addAll(CourseStore.skipsFor(ctx, ScheduleLogic.dateOf(shownWeek, wd)))
         grid.skips = skips
-        // 本周活动也画进课表格子（虚线块）
+        // 本周活动也画进课表格子（虚线块）；没有活动日期的不画格子，但下面列表里仍可见可编辑
         val weekStart = ScheduleLogic.dateOf(shownWeek, 1)
         val weekEnd = ScheduleLogic.dateOf(shownWeek, 7)
-        grid.activities = activities
+        val drawableActs = activities.filter { it.date.isNotBlank() }
+        grid.activities = drawableActs
             .filter { it.date >= weekStart && it.date <= weekEnd }
             .sortedBy { it.date + it.startTime }
         // 节次时间用知识库《作息时间与门禁》的科文作息：8:15 开始、全年一套、不分冬夏
@@ -517,7 +518,7 @@ subTitle.text = "${ScheduleLogic.semesterName()} · ${ScheduleLogic.totalWeeks()
         }
 
         fillWeekSections(activities)
-        fillDay(courses, activities)
+        fillDay(courses, drawableActs)
         Reminder.scheduleAsync(ctx)
     }
 
@@ -566,6 +567,24 @@ subTitle.text = "${ScheduleLogic.semesterName()} · ${ScheduleLogic.totalWeeks()
                     titleText(a),
                     "${dayWord(a.date)}  ${a.startTime}-${a.endTime}",
                     "",
+                    a.location,
+                    false
+                ) { showActivity(a) },
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = ctx.dp(8) }
+            )
+        }
+
+        // 只识别到报名、还没补活动日期的条目：不进网格，但在这里保留入口，点了去补日期
+        for (a in activities.filter { it.date.isBlank() }) {
+            upcomingBox.addView(
+                scheduleCard(
+                    ctx,
+                    dotColor(a),
+                    titleText(a),
+                    "活动日期待确认",
+                    "点卡片补上活动日期",
                     a.location,
                     false
                 ) { showActivity(a) },
@@ -854,7 +873,9 @@ subTitle.text = "${ScheduleLogic.semesterName()} · ${ScheduleLogic.totalWeeks()
                 "开始（HH:mm）" to "",
                 "结束（HH:mm）" to "",
                 "地点" to "",
-                "备注" to ""
+                "备注" to "",
+                "报名开始（yyyy-MM-dd HH:mm，可空）" to "",
+                "报名截止（yyyy-MM-dd HH:mm，可空）" to ""
             ),
             multiline = false
         ) { v ->
@@ -884,6 +905,16 @@ subTitle.text = "${ScheduleLogic.semesterName()} · ${ScheduleLogic.totalWeeks()
                 ctx.toast("结束时间要晚于开始时间")
                 return@inputForm
             }
+            val s1 = normSignup(v.getOrNull(6).orEmpty())
+            val s2 = normSignup(v.getOrNull(7).orEmpty())
+            if (s1 == null || s2 == null) {
+                ctx.toast("报名时间格式应为 yyyy-MM-dd HH:mm")
+                return@inputForm
+            }
+            if (s1.isNotBlank() && s2.isNotBlank() && s2.compareTo(s1) < 0) {
+                ctx.toast("报名开始不能晚于报名截止")
+                return@inputForm
+            }
             val draft = com.campus.arnav.data.ActivityDraft(
                 title = title,
                 date = ScheduleLogic.formatDate(parsed),
@@ -891,7 +922,9 @@ subTitle.text = "${ScheduleLogic.semesterName()} · ${ScheduleLogic.totalWeeks()
                 endTime = enNorm.orEmpty(),
                 location = v.getOrNull(4).orEmpty().trim(),
                 organizer = "",
-                note = v.getOrNull(5).orEmpty().trim()
+                note = v.getOrNull(5).orEmpty().trim(),
+                signupStart = s1,
+                signupEnd = s2
             )
             ActivityRecord.record(ctx, draft, source = "manual") { r ->
                 refresh()
@@ -899,6 +932,7 @@ subTitle.text = "${ScheduleLogic.semesterName()} · ${ScheduleLogic.totalWeeks()
                     when (r) {
                         ActivityRecord.KEEP_OLD -> "已保留原课程表日程，新活动没有录入"
                         ActivityRecord.NEW_ONLY -> "已只保存最新日程（冲突课程当天停课）"
+                        ActivityRecord.DATE_MISSING -> "缺少活动日期，没有录入"
                         else -> "已录入课表"
                     }
                 )
@@ -923,8 +957,10 @@ subTitle.text = "${ScheduleLogic.semesterName()} · ${ScheduleLogic.totalWeeks()
             .setTitle(a.title)
             .setMessage(
                 buildString {
-                    append("${a.date}  ${clockSpan(a.startTime, a.endTime)}\n")
+                    append(dayRange(a)).append("  ").append(clockSpan(a.startTime, a.endTime)).append("\n")
                     if (a.location.isNotBlank()) append("地点：${a.location}\n")
+                    val signup = signupSpan(a)
+                    if (signup != null) append("报名：$signup（${signupState(a)}）\n")
                     if (a.note.isNotBlank()) append(a.note)
                 }
             )
@@ -977,26 +1013,103 @@ subTitle.text = "${ScheduleLogic.semesterName()} · ${ScheduleLogic.totalWeeks()
         }.timeInMillis
     }
 
+    /** 活动日期：跨天显示「开始 — 结束」；没读到日期时明确说明。 */
+    private fun dayRange(a: Activity): String {
+        if (a.date.isBlank()) return "活动日期待确认"
+        return if (a.endDate.isNotBlank() && a.endDate != a.date) "${a.date} — ${a.endDate}" else a.date
+    }
+
+    /** 报名时间：null 表示没有报名信息，不显示这一段。 */
+    private fun signupSpan(a: Activity): String? {
+        val s = a.signupStart
+        val e = a.signupEnd
+        if (s.isBlank() && e.isBlank()) return null
+        return when {
+            s.isBlank() -> "截止 $e"
+            e.isBlank() -> "$s 开始"
+            else -> "$s — $e"
+        }
+    }
+
+    /** 报名状态：已截止 / 报名中 / 未开始；只有截止时间时按截止判断。 */
+    private fun signupState(a: Activity): String {
+        val now = System.currentTimeMillis()
+        val endAt = parseMoment(a.signupEnd)
+        val startAt = parseMoment(a.signupStart)
+        return when {
+            endAt != null && now > endAt -> "已截止"
+            startAt != null && now < startAt -> "未开始"
+            else -> "报名中"
+        }
+    }
+
+    /** 报名时间归一：允许 yyyy-MM-dd 或 yyyy-MM-dd HH:mm；空串返回空；非法返回 null。 */
+    private fun normSignup(raw: String): String? {
+        val s = raw.trim().replace('／', '/').replace('/', '-').replace('：', ':')
+        if (s.isBlank()) return ""
+        val dateStr = s.substring(0, minOf(10, s.length))
+        val date = ScheduleLogic.parseDate(dateStr) ?: return null
+        val day = ScheduleLogic.formatDate(date)
+        val rest = s.removePrefix(dateStr).trim()
+        if (rest.isBlank()) return day
+        val clock = ScheduleLogic.normalizeClock(rest) ?: return null
+        return "$day $clock"
+    }
+
+    /** "yyyy-MM-dd HH:mm"（或只有日期）→ 毫秒；只有日期按当天 23:59 算。 */
+    private fun parseMoment(v: String): Long? {
+        if (v.isBlank()) return null
+        val date = ScheduleLogic.parseDate(v.take(10)) ?: return null
+        val hm = if (v.length >= 16) v.substring(11, 16) else ""
+        val cal = Calendar.getInstance().apply {
+            time = date
+            if (hm.isNotBlank() && ScheduleLogic.validClock(hm)) {
+                val p = hm.split(":")
+                set(Calendar.HOUR_OF_DAY, p[0].toInt())
+                set(Calendar.MINUTE, p[1].toInt())
+            } else {
+                set(Calendar.HOUR_OF_DAY, 23)
+                set(Calendar.MINUTE, 59)
+            }
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        return cal.timeInMillis
+    }
+
     private fun editActivity(a: Activity) {
         inputForm(
             ctx, "编辑活动",
             listOf(
                 "标题" to a.title,
                 "日期（yyyy-MM-dd）" to a.date,
+                "活动结束日期（可空）" to a.endDate,
                 "开始（HH:mm）" to a.startTime,
                 "结束（HH:mm）" to a.endTime,
                 "地点" to a.location,
-                "备注" to a.note
+                "备注" to a.note,
+                "报名开始（yyyy-MM-dd HH:mm，可空）" to a.signupStart,
+                "报名截止（yyyy-MM-dd HH:mm，可空）" to a.signupEnd
             ),
             multiline = false
         ) { v ->
             val title = v.getOrNull(0).orEmpty().trim().ifBlank { "未命名活动" }
             val rawDate = v.getOrNull(1).orEmpty().trim()
-            val st = v.getOrNull(2).orEmpty().trim()
-            val en = v.getOrNull(3).orEmpty().trim()
+            val rawEnd = v.getOrNull(2).orEmpty().trim()
+            val st = v.getOrNull(3).orEmpty().trim()
+            val en = v.getOrNull(4).orEmpty().trim()
             val parsed = ScheduleLogic.parseDate(rawDate)
             if (parsed == null) {
                 ctx.toast("日期格式应为 yyyy-MM-dd")
+                return@inputForm
+            }
+            val endParsed = if (rawEnd.isBlank()) null else ScheduleLogic.parseDate(rawEnd)
+            if (rawEnd.isNotBlank() && endParsed == null) {
+                ctx.toast("结束日期格式应为 yyyy-MM-dd")
+                return@inputForm
+            }
+            if (endParsed != null && endParsed.before(parsed)) {
+                ctx.toast("结束日期不能早于开始日期")
                 return@inputForm
             }
             val stNorm = if (st.isBlank()) "" else ScheduleLogic.normalizeClock(st)
@@ -1011,12 +1124,25 @@ subTitle.text = "${ScheduleLogic.semesterName()} · ${ScheduleLogic.totalWeeks()
                 ctx.toast("结束时间要晚于开始时间")
                 return@inputForm
             }
+            val s1 = normSignup(v.getOrNull(7).orEmpty())
+            val s2 = normSignup(v.getOrNull(8).orEmpty())
+            if (s1 == null || s2 == null) {
+                ctx.toast("报名时间格式应为 yyyy-MM-dd HH:mm")
+                return@inputForm
+            }
+            if (s1.isNotBlank() && s2.isNotBlank() && s2.compareTo(s1) < 0) {
+                ctx.toast("报名开始不能晚于报名截止")
+                return@inputForm
+            }
             val date = ScheduleLogic.formatDate(parsed)
             val draft = com.campus.arnav.data.ActivityDraft(
                 title = title, date = date, startTime = stNorm.orEmpty(), endTime = enNorm.orEmpty(),
-                location = v.getOrNull(4).orEmpty().trim(),
+                location = v.getOrNull(5).orEmpty().trim(),
                 organizer = "",
-                note = v.getOrNull(5).orEmpty().trim()
+                note = v.getOrNull(6).orEmpty().trim(),
+                endDate = endParsed?.let { ScheduleLogic.formatDate(it) } ?: "",
+                signupStart = s1,
+                signupEnd = s2
             )
             CourseStore.updateActivity(ctx, a.id, draft, ActivityRecord.hasClash(ctx, date, st, en, excludeId = a.id))
             refresh()

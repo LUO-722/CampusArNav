@@ -30,7 +30,13 @@ data class Activity(
     val location: String = "",
     val note: String = "",
     val conflict: Boolean = false,
-    val source: String = "zhijia"
+    val source: String = "zhijia",
+    /** 报名开始日期（yyyy-MM-dd，空 = 通知里没写）。 */
+    val signupStart: String = "",
+    /** 报名截止日期（yyyy-MM-dd，空 = 没写）；这是「报名」的日期，不是活动日期。 */
+    val signupEnd: String = "",
+    /** 活动结束日期（yyyy-MM-dd，空 = 与 [date] 同一天）；跨天活动才填。 */
+    val endDate: String = ""
 )
 
 /** 教务考试安排（原文整行也保留在 raw）。 */
@@ -97,5 +103,11 @@ data class ActivityDraft(
     var organizer: String = "",
     var note: String = "",
     /** 看图/读文时对应到图上的原文片段，用于让用户核对，不落库。 */
-    var evidence: String = ""
+    var evidence: String = "",
+    /** 报名开始日期（yyyy-MM-dd）。 */
+    var signupStart: String = "",
+    /** 报名截止日期（yyyy-MM-dd）：只表示「什么时候截止报名」，不能拿来顶替活动日期 [date]。 */
+    var signupEnd: String = "",
+    /** 活动结束日期（yyyy-MM-dd）：跨天活动才有，空表示与 [date] 同一天。 */
+    var endDate: String = ""
 )

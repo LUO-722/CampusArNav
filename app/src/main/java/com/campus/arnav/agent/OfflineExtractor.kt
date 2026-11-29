@@ -11,11 +11,14 @@ import java.util.Locale
  * 纯 Kotlin，不碰 Context、不发网络，[extract] 可直接断言；认不出日期就返回空列表，
  * 让用户手动录入，不编造活动。与 [NoticeExtractor] 各走各的，一边不可用不影响另一边。
  *
- * 日期认 `2026年11月30日` / `2026-11-30` / `11月30日`（补当年）；时间认 `19:00-21:00` /
+ * 日期认 `2026年11月30日` / `2026-11-30` / `11月30日`（按当前学年补年）；时间认 `19:00-21:00` /
  * `14:00至16:00` / `晚上7点` / `下午2:30`（只有开始时间时结束按 +90 分钟）；地点认
  * `地点：xxx`、`于xxx举行`、正文夹带的 `博学楼102教室`；标题取关键词行或首个非时间/地点行，
  * 整句通知截到第一个日期时间之前，再兜底取书名号里的名字（去「通知」后缀，4..40 字）；
  * 多条通知按序号或各自的日期行拆开，另认主办方与报名/截止这类备注。
+ *
+ * 报名时间和活动时间分开认：`报名截止：12月1日` 只进备注，不进活动日期；`活动时间：12月5日`
+ * 才算活动日期。一行里两种都写时按标签切开；只有报名截止、没有活动日期时日期留空，备注注明待确认。
  */
 object OfflineExtractor {
 
@@ -56,6 +59,12 @@ object OfflineExtractor {
         "报名截止", "截止", "截稿", "报名时间", "提交", "上交", "报送", "投递"
     )
 
+    /** 活动时间标签；「时间：」这种泛标签不算，免得把报名时间当成活动时间。 */
+    private val ACTIVITY_LABEL = Regex("活动时间|举办时间|活动日期|举办日期|比赛时间|讲座时间|开始时间|活动安排")
+    /** 报名/截止标签：这类行里的日期是报名日期，不是活动日期。 */
+    private val SIGNUP_LABEL =
+        Regex("报名时间|报名截止|报名日期|报名起止|报名登记|截止|申请截止|提交截止|截稿|征稿|登记截止|报名")
+
     private val NUMBERED = Regex(
         "^\\s*(?:\\d{1,2}\\s*[.、)）]|[（(]\\s*\\d{1,2}\\s*[)）]|[一二三四五六七八九十]\\s*[、.])\\s*\\S"
     )
@@ -95,11 +104,10 @@ object OfflineExtractor {
             .take(MAX_LINES)
         if (lines.isEmpty()) return emptyList()
 
-        val year = yearOf(today)
         val out = ArrayList<ActivityDraft>()
         val seen = HashSet<String>()
         for (block in splitBlocks(lines)) {
-            val d = parseBlock(block, year) ?: continue
+            val d = parseBlock(block, today) ?: continue
             // 同一标题 + 同一天 + 同一开始时间视为重复
             if (!seen.add(d.title + "|" + d.date + "|" + d.startTime)) continue
             out.add(d)
@@ -156,35 +164,142 @@ object OfflineExtractor {
 
     // ---------------- 单块解析 ----------------
 
-    private fun parseBlock(lines: List<String>, year: Int): ActivityDraft? {
-        val text = lines.joinToString("\n")
-        val date = findDate(text, year) ?: return null
+    private fun parseBlock(lines: List<String>, today: String): ActivityDraft? {
+        val signup = findSignup(lines, today)
+        // 报名段里的日期不算活动日期：先把每行的活动段挑出来再找日期
+        val activityText = lines.mapNotNull { splitSegment(it).second.takeIf { seg -> seg.isNotBlank() } }
+            .joinToString("\n")
+        val date = findActivityDate(lines, activityText, today)
+        // 只有报名截止、没有活动日期时仍然值得记一条，日期留空并在备注里说明
+        if (date == null && signup == null) return null
         val title = findTitle(lines) ?: return null
-        val times = findTimes(text)
+        val times = findTimes(activityText)
         return ActivityDraft(
             title = title,
-            date = date,
+            date = date ?: "",
             startTime = times.first,
             endTime = times.second,
-            location = findLocation(lines, text),
-            organizer = findOrganizer(text),
-            note = findNote(lines, title)
+            location = findLocation(lines, activityText),
+            organizer = findOrganizer(activityText),
+            note = buildNote(lines, title, date, signup),
+            signupStart = signup?.start ?: "",
+            signupEnd = signup?.end ?: ""
         )
     }
 
-    private fun findDate(text: String, year: Int): String? {
+    /** 报名起止，只有其中一端时另一头留空。 */
+    private class Signup(val start: String, val end: String, val clock: String)
+
+    /**
+     * 把一行拆成（报名段, 活动段）：同一行既写报名时间又写活动时间时按标签切开；
+     * 只出现报名标签的行整行算报名段，不参与活动日期的判断。
+     */
+    private fun splitSegment(line: String): Pair<String, String> {
+        val act = ACTIVITY_LABEL.find(line)?.range?.first ?: -1
+        val sig = SIGNUP_LABEL.find(line)?.range?.first ?: -1
+        if (act >= 0 && sig >= 0) {
+            return if (sig < act) line.substring(0, act) to line.substring(act)
+            else line.substring(sig) to line.substring(0, sig)
+        }
+        if (act >= 0) return "" to line.substring(act)
+        if (sig >= 0) return line to ""
+        return "" to line
+    }
+
+    private fun findSignup(lines: List<String>, today: String): Signup? {
+        var start = ""
+        var end = ""
+        var clock = ""
+        for (line in lines) {
+            val seg = splitSegment(line).first
+            if (seg.isBlank()) continue
+            val dates = allDates(seg, today)
+            when {
+                dates.size >= 2 -> {
+                    if (start.isEmpty()) start = dates[0]
+                    if (end.isEmpty()) end = dates[1]
+                }
+                dates.size == 1 -> {
+                    val one = dates[0]
+                    if (start.isEmpty() && (seg.contains("开始") || seg.contains("起"))) start = one
+                    else if (end.isEmpty()) end = one
+                    else if (start.isEmpty()) start = one
+                }
+            }
+            if (clock.isEmpty()) {
+                TIME_COLON.find(seg)?.let { m ->
+                    clockOf(m.groupValues[1], m.groupValues[2], line)?.let { clock = fmt(it.first * 60 + it.second) }
+                }
+            }
+        }
+        if (start.isEmpty() && end.isEmpty()) return null
+        return Signup(start, end, clock)
+    }
+
+    private fun findActivityDate(lines: List<String>, activityText: String, today: String): String? {
+        // 先看明确写了“活动时间/举办时间”的行，再看活动段里的任意日期
+        for (line in lines) {
+            val seg = splitSegment(line).second
+            if (seg.isBlank() || !ACTIVITY_LABEL.containsMatchIn(seg)) continue
+            anyDate(seg, today)?.let { return it }
+        }
+        return anyDate(activityText, today)
+    }
+
+    private fun anyDate(text: String, today: String): String? = allDates(text, today).firstOrNull()
+
+    /** 按出现顺序取出所有日期，DATE_FULL 覆盖到的位置不再按“月日”重复计入。 */
+    private fun allDates(text: String, today: String): List<String> {
+        val hits = ArrayList<Pair<Int, String>>()
+        val fullSpans = ArrayList<IntRange>()
         for (m in DATE_FULL.findAll(text)) {
             val y = m.groupValues[1].toIntOrNull() ?: continue
             val mo = m.groupValues[2].toIntOrNull() ?: continue
             val d = m.groupValues[3].toIntOrNull() ?: continue
-            if (mo in 1..12 && d in 1..31) return ymd(y, mo, d)
+            if (mo in 1..12 && d in 1..31) {
+                hits.add(m.range.first to ymd(y, mo, d))
+                fullSpans.add(m.range)
+            }
         }
         for (m in DATE_MD.findAll(text)) {
+            val pos = m.range.first
+            // “2026年12月1日”里的“12月1”已经算过，不重复
+            if (fullSpans.any { pos in it }) continue
             val mo = m.groupValues[1].toIntOrNull() ?: continue
             val d = m.groupValues[2].toIntOrNull() ?: continue
-            if (mo in 1..12 && d in 1..31) return ymd(year, mo, d)
+            if (mo !in 1..12 || d !in 1..31) continue
+            hits.add(pos to ymd(inferYear(today, mo), mo, d))
         }
-        return null
+        return hits.sortedBy { it.first }.map { it.second }.distinct()
+    }
+
+    /**
+     * 没写年份的日期按当前学年补：9—12 月属第一学期（学年起始年就是本年），1—8 月属第二学期（次年）。
+     */
+    private fun inferYear(today: String, month: Int): Int {
+        val year = yearOf(today)
+        val thisMonth = today.substringAfter('-').substringBefore('-').toIntOrNull() ?: 1
+        val startYear = if (thisMonth >= 9) year else year - 1
+        return if (month >= 9) startYear else startYear + 1
+    }
+
+    /**
+     * 备注：报名起止写进 [ActivityDraft.signupStart] / [ActivityDraft.signupEnd]，
+     * note 里只保留「只有报名截止、没有活动日期」这句提示和原有的报名要求行。
+     */
+    private fun buildNote(lines: List<String>, title: String, date: String?, signup: Signup?): String {
+        val parts = ArrayList<String>()
+        if (signup != null && date == null) {
+            parts.add(
+                if (signup.end.isNotEmpty()) "仅提取到报名截止日期，活动日期待确认"
+                else "仅提取到报名日期，活动日期待确认"
+            )
+        }
+        val base = findNote(lines, title)
+        if (base.isNotEmpty() && parts.none { it.contains(base) }) parts.add(base)
+        // 截止的具体钟点日期字段放不下，写进备注免得丢
+        if (signup != null && signup.clock.isNotEmpty()) parts.add("报名 ${signup.clock} 截止")
+        return parts.joinToString("；")
     }
 
     private fun findTimes(text: String): Pair<String, String> {

@@ -20,6 +20,7 @@ import com.campus.arnav.data.ChatStore
 import com.campus.arnav.data.Course
 import com.campus.arnav.data.CourseStore
 import com.campus.arnav.data.Activity
+import com.campus.arnav.data.ActivityDraft
 import com.campus.arnav.data.IcsExport
 import com.campus.arnav.data.ScheduleLogic
 import com.campus.arnav.data.SettingsStore
@@ -215,7 +216,7 @@ object SelfCheck {
             val c = JwxtClient.parseTimetable(SelfCheckSample.timetable())
                 .firstOrNull { it.name.startsWith("高等数学") }
             c != null && c.raw.contains("高等数学ⅠA") && c.raw.contains("潘安湖致广楼-303") &&
-                c.weekText.contains("周") && c.periodText.contains("节") &&
+                c.weekText == "6-9" && c.periodText.contains("[03-04-05节]") &&
                 c.raw.contains("通知单编号")
         }
         check("考试解析") {
@@ -692,6 +693,105 @@ object SelfCheck {
             }
             if (!text.contains("\r\n")) throw Fail("整段没有 CRLF：行尾/折行全丢了")
             true
+        }
+
+        check("活动报名与活动日期区分") {
+            // 用临时库跑真实的 insert/read 路径：报名截止（signupEnd）不能被当成活动日期（date）。
+            val f = File(ctx.cacheDir, "selfcheck_act_v4.db")
+            SQLiteDatabase.deleteDatabase(f)
+            val d = SQLiteDatabase.openOrCreateDatabase(f, null)
+            try {
+                AppDb.createActivitySchema(d)
+                val id = CourseStore.insertActivity(
+                    d,
+                    ActivityDraft(
+                        title = "报名截止测试",
+                        date = "",
+                        signupStart = "2026-11-20",
+                        signupEnd = "2026-12-01"
+                    ),
+                    conflict = false
+                )
+                if (id <= 0) throw Fail("活动没写进临时库（insert 返回 $id）")
+                val one = d.query("activities", null, "_id=?", arrayOf(id.toString()), null, null, null)
+                    .use { c -> if (c.moveToFirst()) CourseStore.readActivity(c) else null }
+                    ?: throw Fail("刚写进去的活动读不回来")
+                if (one.date.isNotBlank()) {
+                    throw Fail("活动日期 date 被填成了「" + one.date + "」：报名截止不能顶替活动日期")
+                }
+                if (one.signupStart != "2026-11-20") {
+                    throw Fail("signupStart 读回「" + one.signupStart + "」，应为 2026-11-20")
+                }
+                if (one.signupEnd != "2026-12-01") {
+                    throw Fail("signupEnd 读回「" + one.signupEnd + "」，应为 2026-12-01")
+                }
+                if (one.endDate.isNotBlank()) {
+                    throw Fail("endDate 应留空，读回「" + one.endDate + "」")
+                }
+                true
+            } finally {
+                d.close()
+                SQLiteDatabase.deleteDatabase(f)
+            }
+        }
+
+        check("活动表 v4 迁移") {
+            // 造一个 v3 形状的 activities 表（没有三列），跑 v4 迁移，确认老数据还在、新列能写能读。
+            val f = File(ctx.cacheDir, "selfcheck_act_old.db")
+            SQLiteDatabase.deleteDatabase(f)
+            val d = SQLiteDatabase.openOrCreateDatabase(f, null)
+            try {
+                d.execSQL(
+                    """CREATE TABLE activities(
+                        _id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        title TEXT NOT NULL,
+                        date TEXT NOT NULL,
+                        start_time TEXT DEFAULT '',
+                        end_time TEXT DEFAULT '',
+                        location TEXT DEFAULT '',
+                        note TEXT DEFAULT '',
+                        conflict INTEGER DEFAULT 0,
+                        source TEXT DEFAULT 'zhijia'
+                    )"""
+                )
+                d.execSQL(
+                    "INSERT INTO activities(title,date,start_time,end_time) VALUES('老活动','2026-11-30','19:00','20:30')"
+                )
+                AppDb.migrateActivityV4(d)
+
+                val old = ArrayList<Activity>()
+                d.query("activities", null, null, null, null, null, "_id").use { c ->
+                    while (c.moveToNext()) old.add(CourseStore.readActivity(c))
+                }
+                if (old.size != 1) throw Fail("v4 迁移后老数据丢了：读出 ${old.size} 条，应为 1 条")
+                if (old[0].title != "老活动") throw Fail("v4 迁移后标题串了：「${old[0].title}」")
+                if (old[0].signupStart.isNotBlank() || old[0].signupEnd.isNotBlank() || old[0].endDate.isNotBlank()) {
+                    throw Fail("老行的三个新列不是空串：signupStart=「${old[0].signupStart}」signupEnd=「${old[0].signupEnd}」endDate=「${old[0].endDate}」")
+                }
+
+                val id = CourseStore.insertActivity(
+                    d,
+                    ActivityDraft(
+                        title = "新活动",
+                        date = "2026-12-05",
+                        startTime = "19:00",
+                        endTime = "20:00",
+                        signupEnd = "2026-12-03"
+                    ),
+                    conflict = false
+                )
+                if (id <= 0) throw Fail("v4 迁移后写不进新活动（insert 返回 $id）：三列可能没加上")
+                val added = d.query("activities", null, "_id=?", arrayOf(id.toString()), null, null, null)
+                    .use { c -> if (c.moveToFirst()) CourseStore.readActivity(c) else null }
+                    ?: throw Fail("迁移后新活动读不回来")
+                if (added.signupEnd != "2026-12-03") {
+                    throw Fail("迁移后新列写不进：signupEnd 读回「${added.signupEnd}」")
+                }
+                true
+            } finally {
+                d.close()
+                SQLiteDatabase.deleteDatabase(f)
+            }
         }
 
         return out

@@ -149,11 +149,6 @@ class NavTab(private val ctx: Context) : LinearLayout(ctx) {
         head.addView(circleText("更多", "更多导航工具") { showMore() }, LinearLayout.LayoutParams(ctx.dp(34), ctx.dp(34)))
         addView(head)
 
-        // ---- 实测测绘卡 ----
-        addView(surveyCard(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = ctx.dp(10)
-        })
-
         // ---- 地图卡：白底 20dp 圆角 + 1dp 描边 + 2dp 阴影 + 4dp 内边距，地图内容裁圆角 ----
         val mapCard = card(ctx, 4)
         val mapFrame = FrameLayout(ctx).apply {
@@ -227,14 +222,14 @@ class NavTab(private val ctx: Context) : LinearLayout(ctx) {
             bottomMargin = ctx.dp(10)
         })
 
-        mapCard.addView(mapFrame, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ctx.dp(300)))
+        mapCard.addView(mapFrame, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ctx.dp(240)))
         // 底图是竖版（约 729m × 984m），按底图宽高比调高地图卡，最多占屏高 40%。
         mapFrame.post {
             val w = mapFrame.width
             if (w > 0) {
                 val ratio = if (map.baseAspect > 0.2f) map.baseAspect else 1.35f
-                val maxH = (resources.displayMetrics.heightPixels * 0.40f).toInt()
-                val h = (w * ratio).toInt().coerceIn(ctx.dp(220), maxH)
+                val maxH = (resources.displayMetrics.heightPixels * 0.32f).toInt()
+                val h = (w * ratio).toInt().coerceIn(ctx.dp(180), maxH)
                 val lp = mapFrame.layoutParams as LinearLayout.LayoutParams
                 if (lp.height != h) {
                     lp.height = h
@@ -757,14 +752,29 @@ class NavTab(private val ctx: Context) : LinearLayout(ctx) {
         ctx.startActivity(Intent(ctx, ArNavActivity::class.java).putExtra("buildingId", b.id))
     }
 
+    private var surveyRoot: LinearLayout? = null
+
+    /** 「实地测绘」面板：从「更多」打开，不再常驻占掉列表的空间。 */
+    private fun openSurveyPanel() {
+        val box = surveyRoot ?: surveyCard().also { surveyRoot = it }
+        (box.parent as? ViewGroup)?.removeView(box)
+        AlertDialog.Builder(ctx, R.style.Theme_CampusAr_Dialog)
+            .setTitle("实地测绘")
+            .setView(box)
+            .setPositiveButton("关闭", null)
+            .show()
+        renderSurveyState()
+    }
+
     private fun showMore() {
         AlertDialog.Builder(ctx, R.style.Theme_CampusAr_Dialog)
             .setTitle("导航工具")
-            .setItems(arrayOf("罗盘自检（AR 用）", "楼栋取点校准", "关于坐标", "路线说明")) { _, which ->
+            .setItems(arrayOf("实地测绘", "罗盘自检（AR 用）", "楼栋取点校准", "关于坐标", "路线说明")) { _, which ->
                 when (which) {
-                    0 -> ctx.startActivity(Intent(ctx, CompassTestActivity::class.java))
-                    1 -> ctx.startActivity(Intent(ctx, CalibrateActivity::class.java))
-                    2 -> AlertDialog.Builder(ctx, R.style.Theme_CampusAr_Dialog)
+                    0 -> openSurveyPanel()
+                    1 -> ctx.startActivity(Intent(ctx, CompassTestActivity::class.java))
+                    2 -> ctx.startActivity(Intent(ctx, CalibrateActivity::class.java))
+                    3 -> AlertDialog.Builder(ctx, R.style.Theme_CampusAr_Dialog)
                         .setTitle("关于坐标")
                         .setMessage(
                             "· 手机定位和地图已经对齐，蓝点不会偏。\n" +
@@ -772,7 +782,7 @@ class NavTab(private val ctx: Context) : LinearLayout(ctx) {
                         )
                         .setPositiveButton("知道了", null)
                         .show()
-                    3 -> AlertDialog.Builder(ctx, R.style.Theme_CampusAr_Dialog)
+                    4 -> AlertDialog.Builder(ctx, R.style.Theme_CampusAr_Dialog)
                         .setTitle("路线说明")
                         .setMessage(
                             "· 底图是卫星影像，楼和道路的位置按实景对齐。\n" +

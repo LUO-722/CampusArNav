@@ -19,9 +19,12 @@ import com.campus.arnav.data.Activity
 import com.campus.arnav.data.Course
 import com.campus.arnav.core.Reminder
 import com.campus.arnav.data.CourseStore
+import com.campus.arnav.data.IcsExport
 import com.campus.arnav.data.ScheduleLogic
+import com.campus.arnav.core.FileShare
 import java.util.Calendar
 import java.util.Date
+import java.io.File
 
 /**
  * ① 课程表：顶部「周 / 日」两种视图。
@@ -365,7 +368,7 @@ class TimetableTab(private val ctx: Context) : LinearLayout(ctx) {
             orientation = HORIZONTAL
             setPadding(0, ctx.dp(4), 0, ctx.dp(4))
         }
-        ops2.addView(softBtn("导出或分享", cBody) { exportShare() },
+        ops2.addView(softBtn("导出课表", cBody) { exportShare() },
             LinearLayout.LayoutParams(0, ctx.dp(40), 1f))
         ops2.addView(softBtn("＋活动", cInk) { addActivity() },
             LinearLayout.LayoutParams(0, ctx.dp(40), 1f).apply { leftMargin = ctx.dp(6) })
@@ -1015,8 +1018,66 @@ subTitle.text = "${ScheduleLogic.semesterName()} · ${ScheduleLogic.totalWeeks()
         }
     }
 
-    /** 导出当前课表 + 活动为 JSON（可再粘贴回「导入课表 → JSON」），走系统分享面板。 */
+    /** 导出入口：先选 .ics（系统日历）还是 JSON 备份。 */
     private fun exportShare() {
+        val box = LinearLayout(ctx).apply {
+            orientation = VERTICAL
+            setPadding(ctx.dp(20), ctx.dp(6), ctx.dp(20), ctx.dp(4))
+        }
+        box.addView(
+            textView(ctx,
+                ".ics 可直接用手机自带日历打开导入；课程会按每一周逐条生成，停课日自动跳过。",
+                12f, ctx.color(R.color.text_hint)
+            ).apply { setPadding(0, 0, 0, ctx.dp(10)) }
+        )
+        val dialog = AlertDialog.Builder(ctx, R.style.Theme_CampusAr_Dialog)
+            .setTitle("导出或分享")
+            .setView(box)
+            .setNegativeButton("取消", null)
+            .create()
+
+        fun addOption(title: String, desc: String, action: () -> Unit) {
+            val row = LinearLayout(ctx).apply {
+                orientation = VERTICAL
+                setPadding(0, ctx.dp(12), 0, ctx.dp(12))
+                isClickable = true
+                setOnClickListener {
+                    dialog.dismiss()
+                    action()
+                }
+            }
+            row.addView(textView(ctx, title, 15f, ctx.color(R.color.text_primary), bold = true))
+            row.addView(
+                textView(ctx, desc, 12f, ctx.color(R.color.text_secondary))
+                    .apply { setPadding(0, ctx.dp(3), 0, 0) }
+            )
+            box.addView(row)
+        }
+
+        addOption("导出到系统日历（.ics）", "按周逐条生成日程，停课日跳过") { exportIcs() }
+        addOption("导出 JSON 备份", "可再粘贴回「导入课表 → JSON」") { exportJson() }
+        dialog.show()
+    }
+
+    /** 生成 .ics 到缓存目录，交给系统分享面板，用手机日历打开即可导入。 */
+    private fun exportIcs() {
+        if (CourseStore.courses(ctx).isEmpty() && CourseStore.activities(ctx).isEmpty()) {
+            ctx.toast("课表和活动都是空的，没有可导出的数据")
+            return
+        }
+        try {
+            val dir = File(ctx.cacheDir, "exports").apply { mkdirs() }
+            val f = File(dir, IcsExport.fileName())
+            f.writeText(IcsExport.buildFromDb(ctx), Charsets.UTF_8)
+            val ok = FileShare.share(ctx, f, "text/calendar", "科文智嘉课表", "导入到系统日历")
+            if (!ok) ctx.toast("没有找到能打开日历文件的应用")
+        } catch (e: Exception) {
+            ctx.toast("导出失败：" + (e.message ?: "未知原因"))
+        }
+    }
+
+    /** 导出当前课表 + 活动为 JSON（可再粘贴回「导入课表 → JSON」），走系统分享面板。 */
+    private fun exportJson() {
         val courses = CourseStore.courses(ctx)
         val acts = CourseStore.activities(ctx)
         if (courses.isEmpty() && acts.isEmpty()) {

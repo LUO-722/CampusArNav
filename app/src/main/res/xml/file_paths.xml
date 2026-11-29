@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- FileProvider 可见目录：只开放 cache/exports/（导出的 .ics / .json 写在这里）。 -->
+<paths>
+    <cache-path name="exports" path="exports/" />
+</paths>

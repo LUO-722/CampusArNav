@@ -20,6 +20,7 @@ import com.campus.arnav.data.ChatStore
 import com.campus.arnav.data.Course
 import com.campus.arnav.data.CourseStore
 import com.campus.arnav.data.Activity
+import com.campus.arnav.data.IcsExport
 import com.campus.arnav.data.ScheduleLogic
 import com.campus.arnav.data.SettingsStore
 import com.campus.arnav.kb.KbIndex
@@ -595,6 +596,101 @@ object SelfCheck {
                         "（课名从 15dp 起画；要求「角标高 2dp 边距 + 高度 ≤ 13dp」）"
                 )
             }
+            true
+        }
+
+        check("课表导出 ICS") {
+            // 样本：两门课 + 一条活动，第一门课第 2 周周一标成停课。
+            // 预期 3 条事件 = 第一门（只剩第 1 周）1 + 第二门（只有第 2 周）1 + 活动 1。
+            if (ScheduleLogic.totalWeeks() < 2) {
+                throw Skip("学期总周数 < 2，样本课表展不开（先配置学期）")
+            }
+            val skipDate = ScheduleLogic.dateOf(2, 1)
+            val c1 = Course(
+                id = 101L,
+                name = "高等数学",
+                teacher = "车素兵",
+                location = "致广楼-303",
+                weekday = 1,
+                startPeriod = 1,
+                endPeriod = 2,
+                weeks = "1-2",
+                color = 0xFFFAD6E4.toInt()
+            )
+            val c2 = Course(
+                id = 102L,
+                name = "大学英语",
+                teacher = "王芳",
+                location = "博学楼-101",
+                weekday = 3,
+                startPeriod = 3,
+                endPeriod = 4,
+                weeks = "2",
+                color = 0xFFCFE8F8.toInt()
+            )
+            val act = Activity(
+                id = 1L,
+                title = "市场调查大赛讲座",
+                date = "2026-11-30",
+                startTime = "19:00",
+                endTime = "20:30",
+                location = "明志楼报告厅"
+            )
+
+            val text = IcsExport.build(listOf(c1, c2), listOf(act), setOf(101L to skipDate))
+            if (text.isBlank()) {
+                throw Fail("IcsExport.build 返回空串：导出没接上，或周次/停课过滤后一条事件都没有")
+            }
+
+            if (!text.startsWith("BEGIN:VCALENDAR")) {
+                throw Fail("导出的 ICS 不是以 BEGIN:VCALENDAR 开头")
+            }
+            if (!text.trimEnd().endsWith("END:VCALENDAR")) {
+                throw Fail("导出的 ICS 不是以 END:VCALENDAR 结尾（可能写出半截）")
+            }
+
+            val events = Regex("BEGIN:VEVENT").findAll(text).count()
+            if (events != 3) {
+                throw Fail(
+                    "事件数 $events 条，应为 3：第一门课第 2 周被停课跳过只剩 1 条 + 第二门 1 条 + 活动 1 条"
+                )
+            }
+
+            if (!text.contains("SUMMARY:")) throw Fail("缺 SUMMARY 行：日历里会显示成无标题事件")
+            if (!text.contains("高等数学") || !text.contains("大学英语")) {
+                throw Fail("SUMMARY 里找不到中文课程名：中文没按 UTF-8 输出或被截断了")
+            }
+            if (!text.contains("LOCATION:") || !text.contains("明志楼报告厅")) {
+                throw Fail("缺 LOCATION 或活动地点「明志楼报告厅」：地点没写进事件")
+            }
+
+            val dtstarts = text.split("\r\n").filter { it.startsWith("DTSTART") }
+            if (dtstarts.isEmpty()) throw Fail("没有任何 DTSTART 行：事件没有开始时间")
+            val badStart = dtstarts.firstOrNull {
+                !Regex("^DTSTART(;[^:]*)?:\\d{8}(T\\d{6})?$").matches(it)
+            }
+            if (badStart != null) {
+                throw Fail(
+                    "DTSTART 格式不对（要浮动时间 yyyyMMdd'T'HHmmss 或 VALUE=DATE:yyyyMMdd）：$badStart"
+                )
+            }
+
+            // RFC 5545：每行（含续行）按 UTF-8 计不超过 75 字节。中文 3 字节/字，最容易写错。
+            for (line in text.split("\r\n")) {
+                val bytes = line.toByteArray(Charsets.UTF_8).size
+                if (bytes > 75) {
+                    throw Fail(
+                        "有一行 " + bytes + " 字节，超过 75 字节上限（RFC 5545 折行要求）：" +
+                            line.take(24) + "…"
+                    )
+                }
+            }
+
+            // 行尾必须统一 CRLF；混进裸 \n 时部分日历会把整段当成一行。
+            if (text.replace("\r\n", "").contains('\n')) {
+                throw Fail("行尾不统一：混进了裸 \\n，应全部是 CRLF")
+            }
+            if (!text.contains("\r\n")) throw Fail("整段没有 CRLF：行尾/折行全丢了")
             true
         }
 

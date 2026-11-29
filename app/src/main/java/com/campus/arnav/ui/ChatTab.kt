@@ -572,29 +572,30 @@ class ChatTab(
         streamBubble = addBubble("…", true)
         val mySeq = ++streamSeq
         val gotFirst = java.util.concurrent.atomic.AtomicBoolean(false)
+        val webMode = java.util.concurrent.atomic.AtomicBoolean(false)
         var lastRefresh = 0L
-        // 首字超时：云端迟迟不给第一个字时先用本地知识库答，别让「…」一直挂着
-        postDelayed({
-            if (sending && mySeq == streamSeq && !gotFirst.get()) {
-                cancelFlag = true
-                streamSeq++
-                val reply = answerOffline(context, text).replace("\n\n（离线回答）", "")
-                post { if (mySeq == streamSeq) completeOffline(reply + "\n\n（云端这次没响应，先用本地知识库答的）") }
+        fun fallback(waitIfWeb: Boolean) {
+            if (waitIfWeb && webMode.get()) {
+                // 联网检索本身就要十几秒，先把等待时间放宽，别把正常搜索掐掉
+                postDelayed({ if (sending && mySeq == streamSeq) fallback(false) }, 48_000L)
+                return
             }
-        }, 12_000L)
-        // 总兜底：20 秒还没落答案就先给本地知识库答案，避免气泡一直停在「…」
-        postDelayed({
-            if (sending && mySeq == streamSeq) {
-                cancelFlag = true
-                streamSeq++
-                val reply = answerOffline(context, text).replace("\n\n（离线回答）", "")
-                completeOffline(reply + "\n\n（这次等太久了，先用本地知识库答的）")
-            }
-        }, 20_000L)
+            if (!sending || mySeq != streamSeq) return
+            cancelFlag = true
+            streamSeq++
+            val reply = answerOffline(context, text).replace("\n\n（离线回答）", "")
+            val note = if (webMode.get()) "（联网这次没及时回来，先用本地知识库答的）"
+            else "（云端这次没响应，先用本地知识库答的）"
+            post { if (mySeq == streamSeq) completeOffline(reply + "\n\n" + note) }
+        }
+        // 首字超时：没在联网时，12 秒还不吐字就先答本地知识库
+        postDelayed({ if (!gotFirst.get()) fallback(true) }, 12_000L)
+        // 总兜底：一直没落答案就先给本地知识库答案，避免气泡停在「…」（联网检索多等一会儿）
+        postDelayed({ if (sending && mySeq == streamSeq) fallback(true) }, 20_000L)
         Thread {
             try {
                 if (SettingsStore.chatOnline(context)) {
-                    val r = AgentEngine.ask(context, history, text) { visible ->
+                    val r = AgentEngine.ask(context, history, text, onPartial = { visible ->
                         gotFirst.set(true)
                         val now = System.currentTimeMillis()
                         if (now - lastRefresh >= 40L) {
@@ -605,7 +606,12 @@ class ChatTab(
                                 }
                             }
                         }
-                    }
+                    }, onStage = { stage ->
+                        if (stage == "search") {
+                            webMode.set(true)
+                            post { if (mySeq == streamSeq && !cancelFlag) streamBubble?.text = "正在联网查…" }
+                        }
+                    })
                     if (cancelFlag || mySeq != streamSeq) return@Thread
                     post { if (mySeq == streamSeq) complete(r) }
                 } else {

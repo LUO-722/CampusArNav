@@ -138,9 +138,11 @@ object LlmClient {
         val chain = if (search) searchChainProvider(provider) else provider
         val models = chain.modelChain().ifEmpty { listOf(chain.model) }
         var last: LlmException? = null
+        val deadline = System.currentTimeMillis() + if (search) 60_000L else 30_000L
         for (m in models) {
+            if (System.currentTimeMillis() > deadline) break
             try {
-                return postStreamOnce(chain, build(m, search), onDelta)
+                return postStreamOnce(chain, build(m, search), search, onDelta)
             } catch (e: RetryableLlmException) {
                 last = e
             }
@@ -148,7 +150,7 @@ object LlmClient {
         throw last ?: LlmException(NO_CHANNEL)
     }
 
-    private fun postStreamOnce(provider: Provider, body: String, onDelta: (String) -> Unit): String {
+    private fun postStreamOnce(provider: Provider, body: String, search: Boolean, onDelta: (String) -> Unit): String {
         val base = endpoint(provider)
         if (!base.startsWith("http://", true) && !base.startsWith("https://", true)) {
             throw LlmException("云端地址异常，请检查网络后重试。")
@@ -162,7 +164,7 @@ object LlmClient {
             conn.requestMethod = "POST"
             conn.doOutput = true
             conn.connectTimeout = 6_000
-            conn.readTimeout = 45_000
+            conn.readTimeout = if (search) 90_000 else 45_000
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
             val token = authToken(provider)
             if (token.isNotEmpty()) conn.setRequestProperty("Authorization", "Bearer $token")
@@ -299,7 +301,9 @@ object LlmClient {
     private fun post(provider: Provider, buildBody: (String) -> String): String {
         val chain = provider.modelChain().ifEmpty { listOf(provider.model) }
         var last: LlmException? = null
+        val deadline = System.currentTimeMillis() + 45_000L
         for (m in chain) {
+            if (System.currentTimeMillis() > deadline) break
             try {
                 val text = postOnce(provider, buildBody(m))
                 // 推理型模型偶尔把 token 全用在 reasoning 上，content 为空的“成功”也要换下一个
@@ -330,7 +334,7 @@ object LlmClient {
             conn.requestMethod = "POST"
             conn.doOutput = true
             conn.connectTimeout = 6_000
-            conn.readTimeout = 45_000
+            conn.readTimeout = 60_000
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
             // Bearer：服务节点模式发代理令牌，直连调试构建才发云端 Key；为空就不发这个头
             val token = authToken(provider)

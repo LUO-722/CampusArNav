@@ -95,7 +95,8 @@ object AgentEngine {
         ctx: Context,
         history: List<ChatMsg>,
         userText: String,
-        onPartial: ((String) -> Unit)? = null
+        onPartial: ((String) -> Unit)? = null,
+        onStage: ((String) -> Unit)? = null
     ): Result {
         val provider = SettingsStore.chatProvider(ctx)
         if (!provider.ready()) {
@@ -123,6 +124,7 @@ object AgentEngine {
             LlmClient.chat(provider, msgs, jsonMode = true, search = web)
         } else {
             // 流式：边收边把「reply 字段里已经写出来的部分」交给界面，像打字一样出现
+            if (web) onStage?.invoke("search")
             LlmClient.chatStream(provider, msgs, jsonMode = true, search = web) { buf ->
                 onPartial(replySoFar(buf))
             }

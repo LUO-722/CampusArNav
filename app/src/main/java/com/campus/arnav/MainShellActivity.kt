@@ -50,7 +50,7 @@ class MainShellActivity : AppCompatActivity() {
 
     /** 底栏配色：选中 accent #E8447A，未选中 #A99CB0，选中胶囊底 #FFEAF2，顶边描边 #F2E4EC。 */
     private val navAccent = Color.parseColor("#E8447A")
-    private val navIdle = Color.parseColor("#A99CB0")
+    private val navIdle = Color.parseColor("#7A6A82")
     private val navPill = Color.parseColor("#FFEAF2")
     private val navStroke = Color.parseColor("#F2E4EC")
 
@@ -171,7 +171,7 @@ class MainShellActivity : AppCompatActivity() {
                 text = label
                 contentDescription = label
                 gravity = Gravity.CENTER
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                 setTextColor(navIdle)
                 includeFontPadding = false
             }
@@ -284,7 +284,8 @@ class MainShellActivity : AppCompatActivity() {
             val on = idx == i
             val tint = if (on) navAccent else navIdle
             item.icon.setColorFilter(tint, PorterDuff.Mode.SRC_IN)
-            item.label.setTextColor(tint)
+            item.label.setTextColor(if (on) Color.parseColor("#A61E46") else navIdle)
+            item.label.setTypeface(null, if (on) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
             // 选中：图标后面垫浅粉胶囊（高 26dp、圆角 999）；未选中：去掉底色
             item.pill.background = if (on) rounded(this, navPill, 999) else null
         }

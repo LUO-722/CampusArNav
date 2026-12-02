@@ -117,6 +117,12 @@ class NavTab(private val ctx: Context) : LinearLayout(ctx) {
 
     private var following = false
 
+    // 状态分模式用：路线态收起起点/搜索/列表，只留地图 + HUD
+    private var startRowView: View? = null
+    private var queryRow: View? = null
+    private var listScroll: View? = null
+    private var navBtn: TextView? = null
+
     private var fixLat: Double = RouteRepository.gate.lat
     private var fixLon: Double = RouteRepository.gate.lon
     private var fixBearing: Float = -1f
@@ -141,7 +147,7 @@ class NavTab(private val ctx: Context) : LinearLayout(ctx) {
         }
         val titleCol = LinearLayout(ctx).apply { orientation = VERTICAL }
         titleCol.addView(titleText(ctx, "校园导航"))
-        titleCol.addView(textView(ctx, "卫星影像底图 · 沿校内道路步行导航", 11.5f, ctx.color(R.color.text_hint)))
+        titleCol.addView(textView(ctx, "卫星影像底图 · 沿校内道路步行导航", 12f, ctx.color(R.color.text_secondary)))
         head.addView(titleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         head.addView(circleText("图例", "查看图例") { showLegend() }, LinearLayout.LayoutParams(ctx.dp(34), ctx.dp(34)).apply {
             rightMargin = ctx.dp(8)
@@ -162,20 +168,7 @@ class NavTab(private val ctx: Context) : LinearLayout(ctx) {
         }
         mapFrame.addView(map, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
-        val compass = CompassView(ctx).apply {
-            isClickable = true
-            contentDescription = "回到整张校园图"
-            setOnClickListener {
-                map.fitAll()
-                ctx.toast("已回到整张校园图；点「＋」可放大")
-            }
-        }
-        mapFrame.addView(compass, FrameLayout.LayoutParams(ctx.dp(46), ctx.dp(46)).apply {
-            gravity = Gravity.BOTTOM or Gravity.START
-            leftMargin = ctx.dp(8)
-            bottomMargin = ctx.dp(58)
-        })
-
+        // 左下角不再放第二个指北针：地图右上角已有装饰罗盘
         val zoomCol = LinearLayout(ctx).apply { orientation = VERTICAL }
         zoomCol.addView(circleText("＋", "放大") { map.zoomBy(1.4f) }, LinearLayout.LayoutParams(ctx.dp(34), ctx.dp(34)))
         zoomCol.addView(circleText("－", "缩小") { map.zoomBy(0.7f) }, LinearLayout.LayoutParams(ctx.dp(34), ctx.dp(34)).apply {
@@ -186,39 +179,17 @@ class NavTab(private val ctx: Context) : LinearLayout(ctx) {
             rightMargin = ctx.dp(8)
         })
 
-        // ---- 悬浮进度条：距底 10dp、左右 10dp、高 40dp、白底 90%、圆角 12dp ----
-        val bar = LinearLayout(ctx).apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(ctx.dp(12), 0, ctx.dp(6), 0)
-            background = GradientDrawable().apply {
-                cornerRadius = ctx.dp(12).toFloat()
-                setColor(0xE6FFFFFF.toInt())
-                setStroke(ctx.dp(1), ctx.color(R.color.border))
-            }
-            visibility = View.GONE
+        guideText = textView(ctx, "", 14f, ctx.color(R.color.accent_ink), bold = true).apply {
+            maxLines = 2
         }
-        guideText = textView(ctx, "", 15f, ctx.color(R.color.accent_ink), bold = true).apply {
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        guideText?.let { bar.addView(it, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)) }
-        bar.addView(actionCircle("跟随", "跟随定位") { startFollow() }, LinearLayout.LayoutParams(ctx.dp(28), ctx.dp(28)).apply {
-            leftMargin = ctx.dp(4)
+        val mapTools = LinearLayout(ctx).apply { orientation = VERTICAL }
+        mapTools.addView(circleText("定位", "定位我的位置") { locate() }, LinearLayout.LayoutParams(ctx.dp(40), ctx.dp(40)))
+        mapTools.addView(circleText("整图", "回到整张校园图") { map.fitAll() }, LinearLayout.LayoutParams(ctx.dp(40), ctx.dp(40)).apply {
+            topMargin = ctx.dp(6)
         })
-        bar.addView(actionCircle("AR", "AR 实景") { destName?.let { openAr(it) } }, LinearLayout.LayoutParams(ctx.dp(28), ctx.dp(28)).apply {
-            leftMargin = ctx.dp(6)
-        })
-        bar.addView(actionCircle("外部", "外部地图") {
-            destName?.let { name -> findBuilding(name)?.let { b -> openAmap(b.lon, b.lat, b.name, true) } }
-        }, LinearLayout.LayoutParams(ctx.dp(28), ctx.dp(28)).apply {
-            leftMargin = ctx.dp(6)
-        })
-        progressBar = bar
-        mapFrame.addView(bar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ctx.dp(40)).apply {
-            gravity = Gravity.BOTTOM
-            leftMargin = ctx.dp(10)
-            rightMargin = ctx.dp(10)
+        mapFrame.addView(mapTools, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            gravity = Gravity.BOTTOM or Gravity.END
+            rightMargin = ctx.dp(8)
             bottomMargin = ctx.dp(10)
         })
 
@@ -241,30 +212,29 @@ class NavTab(private val ctx: Context) : LinearLayout(ctx) {
             topMargin = ctx.dp(10)
         })
         map.setOnBuildingTap { shape -> planFuzzy(shape.name) }
+        map.onUserPan = {
+            if (following) {
+                following = false
+                navBtn?.text = "开始导航"
+                ctx.toast("已退出跟随，可自由拖动地图")
+            }
+        }
 
-        // 底图脚注（比例尺说明已并入悬浮条）
-        addView(textView(ctx, "卫星影像底图 · 路线沿校内道路 · 以现场为准", 10.5f, ctx.color(R.color.text_hint)).apply {
-            setPadding(ctx.dp(2), ctx.dp(6), 0, 0)
-        })
-
-        // ---- 起点 / 终点：两行卡片式输入 ----
-        addView(inputRow("起点", startValue, ghostSmall("切换起点") { toggleStart() }), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = ctx.dp(10)
-        })
-        addView(inputRow("终点", endValue, primaryPill("去这里") { goEnd() }), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = ctx.dp(8)
-        })
-
-        // ---- 定位 / 清除（小号 ghost 按钮，保持原入口） ----
-        val tools = LinearLayout(ctx).apply {
+        // ---- 起点一行：从「南门」出发 + 切换（终点交给搜索框与路线卡） ----
+        val startRow = LinearLayout(ctx).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setPadding(ctx.dp(14), ctx.dp(4), ctx.dp(8), ctx.dp(4))
+            background = GradientDrawable().apply {
+                cornerRadius = ctx.dp(18).toFloat()
+                setColor(ctx.color(R.color.bg_card))
+                setStroke(ctx.dp(1), ctx.color(R.color.border))
+            }
         }
-        tools.addView(ghostSmall("定位我的位置") { locate() }, LinearLayout.LayoutParams(0, ctx.dp(32), 1f))
-        tools.addView(ghostSmall("清除路线") { clearRoute() }, LinearLayout.LayoutParams(0, ctx.dp(32), 1f).apply {
-            leftMargin = ctx.dp(8)
-        })
-        addView(tools, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+        startRow.addView(startValue, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        startRow.addView(ghostSmall("切换") { toggleStart() }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ctx.dp(32)))
+        startRowView = startRow
+        addView(startRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ctx.dp(44)).apply {
             topMargin = ctx.dp(8)
         })
 
@@ -285,6 +255,7 @@ class NavTab(private val ctx: Context) : LinearLayout(ctx) {
         addView(query, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = ctx.dp(10)
         })
+        queryRow = query
         query.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
             override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {
@@ -301,6 +272,7 @@ class NavTab(private val ctx: Context) : LinearLayout(ctx) {
         listBox.setPadding(0, ctx.dp(8), 0, ctx.dp(8))
         scroll.addView(listBox)
         addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        listScroll = scroll
 
         CampusRoads.load(ctx)
         map.setVector(CampusVector.load(ctx))
@@ -310,7 +282,19 @@ class NavTab(private val ctx: Context) : LinearLayout(ctx) {
         renderSurveyState()
         updateA11y()
 
+        setStart("南门")
         render()
+        applyMode()
+    }
+
+    // ---------------- 底部状态 ----------------
+
+    private fun applyMode() {
+        val route = destName != null
+        startRowView?.visibility = if (route) View.GONE else View.VISIBLE
+        queryRow?.visibility = if (route) View.GONE else View.VISIBLE
+        listScroll?.visibility = if (route) View.GONE else View.VISIBLE
+        routeHolder.visibility = if (route) View.VISIBLE else View.GONE
     }
 
     // ---------------- 底图 / 图例 / 缩放 / 无障碍 ----------------
@@ -418,7 +402,9 @@ class NavTab(private val ctx: Context) : LinearLayout(ctx) {
             "行政楼" to "崇德楼", "大门" to "南门", "正门" to "南门", "主校门" to "南门",
             "一食堂" to "第一食堂", "二食堂" to "第二食堂", "食堂" to "第一食堂",
             "操场" to "田径场", "运动场" to "田径场", "体育场" to "田径场",
-            "实训中心" to "工程训练中心", "门诊部" to "校医院", "超市" to "商业街"
+            "实训中心" to "工程训练中心", "门诊部" to "校医院", "超市" to "商业街",
+            "mzl" to "明志楼", "fhl" to "风华楼", "czl" to "崇德楼", "dyl" to "第一食堂",
+            "deyl" to "第二食堂", "tyg" to "体育馆", "tcc" to "田径场", "zgl" to "致广楼"
         )
         val key = aliases[key0] ?: key0
         val all = RouteRepository.buildings(ctx)
@@ -608,7 +594,7 @@ class NavTab(private val ctx: Context) : LinearLayout(ctx) {
         map.setDestination(null, null, null)
         map.fitAll()
         routeHolder.removeAllViews()
-        routeHolder.visibility = View.GONE
+        applyMode()
         updateA11y()
     }
 
@@ -649,12 +635,20 @@ class NavTab(private val ctx: Context) : LinearLayout(ctx) {
         updateA11y()
     }
 
+    /** 「开始导航 / 退出导航」：可反复切换；拖地图会自动退出跟随。 */
     private fun startFollow() {
+        if (following) {
+            following = false
+            navBtn?.text = "开始导航"
+            ctx.toast("已退出导航")
+            return
+        }
         val dest = destName ?: return
         following = true
+        navBtn?.text = "退出导航"
         map.zoomTo(fixLat, fixLon, 2.0f)
         locate()
-        ctx.toast("跟随已开：蓝点会带着地图走，去 $dest")
+        ctx.toast("导航开始：蓝点会带着地图走，去 $dest")
     }
 
     // ---------------- 渲染 ----------------
@@ -671,19 +665,31 @@ class NavTab(private val ctx: Context) : LinearLayout(ctx) {
             }
             elevation = ctx.dp(2).toFloat()
         }
-        wrap.addView(sectionTitle(ctx, "路线"))
-        wrap.addView(textView(ctx, "去 $name · ${p.distanceMeters} 米 · 约 ${(p.distanceMeters / 80).coerceAtLeast(1)} 分钟", 12.5f, ctx.color(R.color.text_secondary)).apply {
-            setPadding(0, ctx.dp(2), 0, ctx.dp(4))
-        })
-
-        val shown = if (stepsExpanded || p.steps.size <= 4) p.steps else p.steps.take(4)
-        for ((i, s) in shown.withIndex()) {
-            if (i > 0) wrap.addView(divider(ctx))
-            wrap.addView(stepRow(i + 1, s))
+        val head = LinearLayout(ctx).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-        if (p.steps.size > 4) {
-            wrap.addView(textView(ctx, if (stepsExpanded) "收起（共 ${p.steps.size} 步）" else "还有 ${p.steps.size - 4} 步 · 展开", 12f, ctx.color(R.color.accent_ink)).apply {
-                setPadding(0, ctx.dp(10), 0, 0)
+        head.addView(sectionTitle(ctx, "去 $name"), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        head.addView(circleText("×", "清除路线") { clearRoute() }, LinearLayout.LayoutParams(ctx.dp(32), ctx.dp(32)))
+        wrap.addView(head)
+        wrap.addView(textView(ctx, "${p.distanceMeters} 米 · 约 ${(p.distanceMeters / 80).coerceAtLeast(1)} 分钟", 20f, ctx.color(R.color.text_primary), bold = true).apply {
+            setPadding(0, ctx.dp(2), 0, ctx.dp(2))
+        })
+        guideText?.let { g ->
+            (g.parent as? android.view.ViewGroup)?.removeView(g)
+            wrap.addView(g, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = ctx.dp(2)
+            })
+        }
+
+        val shown = if (stepsExpanded || p.steps.size <= 3) p.steps else p.steps.take(3)
+        for ((i, st) in shown.withIndex()) {
+            if (i > 0) wrap.addView(divider(ctx))
+            wrap.addView(stepRow(i + 1, st))
+        }
+        if (p.steps.size > 3) {
+            wrap.addView(textView(ctx, if (stepsExpanded) "收起（共 ${p.steps.size} 步）" else "还有 ${p.steps.size - 3} 步 · 展开", 12f, ctx.color(R.color.accent_ink)).apply {
+                setPadding(0, ctx.dp(8), 0, 0)
                 setOnClickListener {
                     stepsExpanded = !stepsExpanded
                     renderRoute(p, name)
@@ -691,16 +697,31 @@ class NavTab(private val ctx: Context) : LinearLayout(ctx) {
             })
         }
 
+        val acts = LinearLayout(ctx).apply {
+            orientation = HORIZONTAL
+            setPadding(0, ctx.dp(10), 0, 0)
+        }
+        val go = styledBtn(if (following) "退出导航" else "开始导航", true) { startFollow() }
+        navBtn = go
+        acts.addView(go, LinearLayout.LayoutParams(0, ctx.dp(44), 1f))
+        acts.addView(ghostSmall("AR") { openAr(name) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ctx.dp(44)).apply { leftMargin = ctx.dp(8) })
+        acts.addView(ghostSmall("外部地图") {
+            findBuilding(name)?.let { bb -> openAmap(bb.lon, bb.lat, bb.name, true) }
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ctx.dp(44)).apply { leftMargin = ctx.dp(8) })
+        wrap.addView(acts)
+        wrap.addView(ghostSmall("换个目的地") { clearRoute() }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ctx.dp(38)).apply {
+            topMargin = ctx.dp(8)
+        })
+
         endValue.text = name
         endValue.setTextColor(ctx.color(R.color.text_primary))
-        showProgress(true)
         if (haveFix) {
             updateGuideFrom(fixLat, fixLon)
         } else {
             guideText?.text = "剩余 ${p.distanceMeters} 米 · 约 ${(p.distanceMeters / 80).coerceAtLeast(1)} 分钟"
         }
         routeHolder.addView(wrap)
-        routeHolder.visibility = View.VISIBLE
+        applyMode()
     }
 
     private fun render() {
@@ -715,7 +736,10 @@ class NavTab(private val ctx: Context) : LinearLayout(ctx) {
             })
             return
         }
-        val gate = RouteRepository.gate
+        val fromMeNow = fromMe && haveFix
+        val sLat = if (fromMeNow) fixLat else RouteRepository.gate.lat
+        val sLon = if (fromMeNow) fixLon else RouteRepository.gate.lon
+        val sorted = list.sortedBy { GeoUtils.distanceMeters(sLat, sLon, it.lat, it.lon) }
         val cardBox = LinearLayout(ctx).apply {
             orientation = VERTICAL
             background = GradientDrawable().apply {
@@ -725,9 +749,9 @@ class NavTab(private val ctx: Context) : LinearLayout(ctx) {
             }
             elevation = ctx.dp(2).toFloat()
         }
-        for ((i, b) in list.withIndex()) {
+        for ((i, b) in sorted.withIndex()) {
             if (i > 0) cardBox.addView(divider(ctx))
-            val d = GeoUtils.distanceMeters(gate.lat, gate.lon, b.lat, b.lon).toInt()
+            val d = GeoUtils.distanceMeters(sLat, sLon, b.lat, b.lon).toInt()
             val min = (d / 80.0).coerceAtLeast(1.0).toInt()
             val row = LinearLayout(ctx).apply {
                 orientation = HORIZONTAL
@@ -736,7 +760,7 @@ class NavTab(private val ctx: Context) : LinearLayout(ctx) {
             }
             row.addView(dot(), LinearLayout.LayoutParams(ctx.dp(8), ctx.dp(8)).apply { rightMargin = ctx.dp(10) })
             row.addView(textView(ctx, b.name, 14.5f, ctx.color(R.color.text_primary)), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            row.addView(textView(ctx, "距南门 $d 米 · 约 $min 分钟", 12f, ctx.color(R.color.text_secondary)))
+            row.addView(textView(ctx, "距起点 $d 米 · 约 $min 分钟", 12f, ctx.color(R.color.text_secondary)))
             row.setOnClickListener { plan(b.name) }
             cardBox.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ctx.dp(56)))
         }
@@ -753,6 +777,7 @@ class NavTab(private val ctx: Context) : LinearLayout(ctx) {
     }
 
     private var surveyRoot: LinearLayout? = null
+
 
     /** 「实地测绘」面板：从「更多」打开，不再常驻占掉列表的空间。 */
     private fun openSurveyPanel() {
@@ -974,7 +999,7 @@ class NavTab(private val ctx: Context) : LinearLayout(ctx) {
     }
 
     private fun setStart(label: String) {
-        startValue.text = label
+        startValue.text = "从 $label 出发"
         startValue.setTextColor(ctx.color(R.color.text_primary))
     }
 

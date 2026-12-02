@@ -151,6 +151,8 @@ class VectorMapView @JvmOverloads constructor(
     private var laidOut = false
 
     private var tapListener: ((CampusVector.Shape) -> Unit)? = null
+    /** 用户手动拖动地图时回调（用来退出跟随）。 */
+    var onUserPan: (() -> Unit)? = null
 
     // ------------------------------------------------------------------ 画笔（全部常量字段）
 
@@ -320,6 +322,7 @@ class VectorMapView @JvmOverloads constructor(
                 offY -= distanceY
                 clampOffsets()
                 invalidate()
+                onUserPan?.invoke()
                 return true
             }
 
@@ -948,9 +951,9 @@ class VectorMapView @JvmOverloads constructor(
         if (200 * scale <= maxLen) meters = 200
         else if (100 * scale <= maxLen) meters = 100
         val len = meters * scale
-        val right = width - dp(14f)
-        val y = height - dp(18f)
-        val left = right - len
+        val left = dp(14f)
+        val y = dp(24f)
+        val right = left + len
         scaleLinePaint.strokeWidth = dp(1.5f)
         canvas.drawLine(left, y, right, y, scaleLinePaint)
         canvas.drawLine(left, y - dp(4f), left, y + dp(4f), scaleLinePaint)
@@ -960,7 +963,7 @@ class VectorMapView @JvmOverloads constructor(
             100 -> "100 m"
             else -> "50 m"
         }
-        canvas.drawText(label, left, y - dp(6f), scaleTextPaint)
+        canvas.drawText(label, left, y + dp(15f), scaleTextPaint)
     }
 
     // ------------------------------------------------------------------ 命中

@@ -28,8 +28,8 @@ android {
         applicationId "com.campus.arnav"
         minSdk 24
         targetSdk 36
-        versionCode 110
-        versionName "0.30.1"
+        versionCode 111
+        versionName "0.30.2"
 
         // 交付包不含真实 Key：只有 ai.dev_direct=true 的本机调试构建才注入 DASHSCOPE_KEY。
         buildConfigField "String", "DASHSCOPE_KEY", "\"${aiKey}\""

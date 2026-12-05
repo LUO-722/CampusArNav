@@ -29,6 +29,12 @@ object LlmClient {
         "当前不可用：没有网络，或云端识图通道暂时不通；" +
             "只看图片文字的话，选图后本机 OCR 也能用（离线、不需要网络）。"
 
+    /** 429 没带（或带了看不懂的）Retry-After 时的默认等待。 */
+    private const val DEFAULT_RETRY_AFTER_MS = 2_000L
+
+    /** 429 的等待上限：等太久不如让上层回落离线。 */
+    private const val MAX_RETRY_AFTER_MS = 5_000L
+
     /** 服务节点根地址（构建期注入）；为空表示没有配置服务节点。 */
     private val proxyBase: String get() = BuildConfig.AI_PROXY_BASE.trim()
 
@@ -57,10 +63,38 @@ object LlmClient {
     /** 上屏前擦掉 `sk-` 开头的凭据，避免错误信息把 Key 带出去。 */
     private fun redact(text: String): String = text.replace(Regex("sk-[A-Za-z0-9._-]+"), "sk-***")
 
+    /**
+     * 从 429 响应里取等待时间：`Retry-After` 只认秒数（HTTP-date 极少见，当没写处理），
+     * 缺省 [DEFAULT_RETRY_AFTER_MS]，最后夹到 0..[MAX_RETRY_AFTER_MS]。
+     */
+    private fun retryAfterMs(conn: HttpURLConnection): Long {
+        val raw = try { conn.getHeaderField("Retry-After") } catch (e: Exception) { null }
+        val seconds = raw?.trim()?.toLongOrNull()
+        val ms = if (seconds != null && seconds >= 0L) seconds * 1000L else DEFAULT_RETRY_AFTER_MS
+        return ms.coerceIn(0L, MAX_RETRY_AFTER_MS)
+    }
+
+    /** 换模型前的短等待；被中断时转成 [LlmException] 往上抛，别把 InterruptedException 漏给 UI 线程。 */
+    private fun backoff(ms: Long) {
+        if (ms <= 0L) return
+        try {
+            Thread.sleep(ms)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw LlmException("已取消等待云端重试。")
+        }
+    }
+
     open class LlmException(message: String) : Exception(message)
 
     /** 换个模型就能成功的错误：模型不存在、限流、服务端 5xx。 */
     class RetryableLlmException(message: String) : LlmException(message)
+
+    /**
+     * 服务端 429（限流）：换模型前先按 `Retry-After` 歇一下，别立刻把下一个模型也撞满。
+     * [retryAfterMs] 已归一化到 0..5000，缺省 2000。
+     */
+    class BusyLlmException(message: String, val retryAfterMs: Long = 0) : LlmException(message)
 
     fun chat(
         provider: Provider,
@@ -96,8 +130,9 @@ object LlmClient {
         return try {
             parseContent(post(chain) { model -> build(model, search) })
         } catch (e: LlmException) {
-            // 某个模型不支持联网搜索时，退化成不搜索再问一次，别让用户看到报错
-            if (!search || e is RetryableLlmException) throw e
+            // 某个模型不支持联网搜索时，退化成不搜索再问一次，别让用户看到报错；
+            // 429 已经等过一轮，不要再立刻打一次不搜索的链。
+            if (!search || e is RetryableLlmException || e is BusyLlmException) throw e
             parseContent(post(provider) { model -> build(model, false) })
         }
     }
@@ -139,10 +174,15 @@ object LlmClient {
         val models = chain.modelChain().ifEmpty { listOf(chain.model) }
         var last: LlmException? = null
         val deadline = System.currentTimeMillis() + if (search) 60_000L else 30_000L
-        for (m in models) {
+        for ((i, m) in models.withIndex()) {
             if (System.currentTimeMillis() > deadline) break
             try {
                 return postStreamOnce(chain, build(m, search), search, onDelta)
+            } catch (e: BusyLlmException) {
+                last = e
+                // 最后一个模型被限流就没得换了：抛给上层回落离线知识库
+                if (i == models.lastIndex) throw e
+                backoff(minOf(e.retryAfterMs, 2_000L))
             } catch (e: RetryableLlmException) {
                 last = e
             }
@@ -176,7 +216,8 @@ object LlmClient {
                     BufferedReader(InputStreamReader(it, StandardCharsets.UTF_8)).use { r -> r.readText() }
                 } ?: ""
                 val msg = friendlyError(code, err)
-                if (code == 404 || code == 429 || code >= 500) throw RetryableLlmException(msg)
+                if (code == 429) throw BusyLlmException(msg, retryAfterMs(conn))
+                if (code == 404 || code >= 500) throw RetryableLlmException(msg)
                 throw LlmException(msg)
             }
             val acc = StringBuilder()
@@ -302,7 +343,7 @@ object LlmClient {
         val chain = provider.modelChain().ifEmpty { listOf(provider.model) }
         var last: LlmException? = null
         val deadline = System.currentTimeMillis() + 45_000L
-        for (m in chain) {
+        for ((i, m) in chain.withIndex()) {
             if (System.currentTimeMillis() > deadline) break
             try {
                 val text = postOnce(provider, buildBody(m))
@@ -312,6 +353,11 @@ object LlmClient {
                     continue
                 }
                 return text
+            } catch (e: BusyLlmException) {
+                last = e
+                // 最后一个模型被限流就没得换了：抛给上层回落离线知识库
+                if (i == chain.lastIndex) throw e
+                backoff(minOf(e.retryAfterMs, 2_000L))
             } catch (e: RetryableLlmException) {
                 last = e
             }
@@ -348,7 +394,8 @@ object LlmClient {
             }
             if (code !in 200..299) {
                 val msg = friendlyError(code, text)
-                if (code == 404 || code == 429 || code >= 500) throw RetryableLlmException(msg)
+                if (code == 429) throw BusyLlmException(msg, retryAfterMs(conn))
+                if (code == 404 || code >= 500) throw RetryableLlmException(msg)
                 throw LlmException(msg)
             }
             return text
@@ -383,8 +430,8 @@ object LlmClient {
         val hint = when (code) {
             401, 403 -> "云端凭据无效，请稍后重试"
             404 -> "模型暂时不可用，请稍后重试"
-            429 -> "请求太频繁或额度用完"
-            in 500..599 -> "模型服务暂时不可用"
+            429 -> "现在问的人有点多，稍等几秒再问"
+            in 500..599 -> "云端有点忙，稍后再试"
             else -> "请求失败"
         }
         val detail = redact(body.take(240).replace(Regex("\\s+"), " ").trim())

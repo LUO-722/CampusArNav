@@ -629,8 +629,18 @@ class ChatTab(
             } catch (e: Exception) {
                 if (cancelFlag || mySeq != streamSeq) return@Thread
                 // 断网 / 模型全部限流 / 云端报错：不让对话断在这里，直接用离线知识库答
-                val reply = answerOffline(context, text)
-                post { if (mySeq == streamSeq) completeOffline(reply) }
+                val reply = answerOffline(context, text).replace("\n\n（离线回答）", "")
+                // 排队/限流单独说清楚：不是坏了，是这会儿人多
+                val chain = generateSequence(e as Throwable?) { it.cause }
+                    .mapNotNull { it.message }
+                    .joinToString(" ")
+                val busy = chain.contains("问的人有点多") || chain.contains("有点忙")
+                val note = if (busy) {
+                    "（云端在排队，先用本地知识库回答；稍等几秒再问一次会更完整）"
+                } else {
+                    "（云端这次没响应，先用本地知识库答的）"
+                }
+                post { if (mySeq == streamSeq) completeOffline(reply + "\n\n" + note) }
             }
         }.start()
     }

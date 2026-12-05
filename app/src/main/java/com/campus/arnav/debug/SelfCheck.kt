@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.RectF
 import android.view.View
+import com.campus.arnav.BuildConfig
 import com.campus.arnav.agent.AgentEngine
 import com.campus.arnav.agent.NoticeExtractor
 import com.campus.arnav.agent.OfflineExtractor
@@ -792,6 +793,24 @@ object SelfCheck {
                 d.close()
                 SQLiteDatabase.deleteDatabase(f)
             }
+        }
+
+        check("云端节点配置") {
+            // 云端节点必须走 HTTPS 且带够长的令牌；退回 http/内网地址就等于交付一个依赖本机的包。
+            val base = BuildConfig.AI_PROXY_BASE.trim()
+            val token = BuildConfig.AI_PROXY_TOKEN.trim()
+            if (base.isEmpty()) {
+                throw Fail("AI_PROXY_BASE 为空：聊天/看图会退回本机直连，交付包不该这样")
+            }
+            if (!base.startsWith("https://")) {
+                throw Fail(
+                    "AI_PROXY_BASE 不是 https（当前前缀「" + base.take(8) + "…」）：明文或内网地址不适合交付"
+                )
+            }
+            if (token.length < 20) {
+                throw Fail("AI_PROXY_TOKEN 长度 " + token.length + "，不足 20 位：节点鉴权太弱或没注入")
+            }
+            true
         }
 
         return out

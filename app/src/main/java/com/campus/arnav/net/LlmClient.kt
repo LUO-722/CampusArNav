@@ -253,6 +253,9 @@ object LlmClient {
      * 只保留 base/key，模型换成实测支持 `enable_search`、且在 json_object 下能正常出正文的那几个。
      */
     private fun searchChainProvider(provider: Provider): Provider {
+        // 自填接口的模型名是用户自己填的，不能换成内置搜索链，否则必然 404。
+        val builtinBase = com.campus.arnav.BuildConfig.DASHSCOPE_BASE.trim().trimEnd('/')
+        if (!provider.isProxy && provider.base.trim().trimEnd('/') != builtinBase) return provider
         val searchOnly = SettingsStore.searchProvider()
         if (!searchOnly.ready() || searchOnly.modelChain() == provider.modelChain()) return provider
         return Provider(provider.base, provider.key, searchOnly.model, searchOnly.models, provider.isProxy)

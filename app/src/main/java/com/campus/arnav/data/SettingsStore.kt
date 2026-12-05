@@ -29,6 +29,35 @@ data class Provider(
 }
 
 /**
+ * 用户自填的 OpenAI 兼容接口（设置页「API 接入」）。
+ *
+ * 默认关闭；开启后问答与看图都走这里，内置服务节点只作后备：自填通道请求失败时
+ * 由上层回落离线，不影响课表、教务与本地知识库。Key 只存本机 SharedPreferences，
+ * 不写入 APK、日志或备份。
+ */
+data class CustomApi(
+    val enabled: Boolean = false,
+    val base: String = "",
+    val key: String = "",
+    val chatModel: String = "",
+    val visionModel: String = ""
+) {
+    private fun root(): String = base.trim().trimEnd('/')
+
+    /** 自填问答通道；字段不全时返回 null。 */
+    fun chat(): Provider? =
+        if (enabled && root().isNotEmpty() && key.isNotBlank() && chatModel.isNotBlank())
+            Provider(root(), key.trim(), chatModel.trim()) else null
+
+    /** 自填看图通道；没填看图模型时回落到问答模型。 */
+    fun vision(): Provider? {
+        if (!enabled || root().isEmpty() || key.isBlank()) return null
+        val m = visionModel.trim().ifBlank { chatModel.trim() }
+        return if (m.isEmpty()) null else Provider(root(), key.trim(), m)
+    }
+}
+
+/**
  * 通道与提醒 / 学期设置。云端通道在构建期注入，用户侧没有任何 Key / 地址可填：
  * 有网自动走云端模型（默认经自建服务节点，交付包里只有低价值令牌、没有真实 Key），
  * 没网自动降级到本机规则 + 离线知识库，功能照常可用。
@@ -101,12 +130,55 @@ object SettingsStore {
         )
     }
 
-    /**
-     * 看图用的通道：与聊天同一条通道（默认经服务节点），但只挂「能看图」的模型。
+    private const val K_CUSTOM_ON = "custom_api_on"
+    private const val K_CUSTOM_BASE = "custom_api_base"
+    private const val K_CUSTOM_KEY = "custom_api_key"
+    private const val K_CUSTOM_CHAT = "custom_api_chat_model"
+    private const val K_CUSTOM_VISION = "custom_api_vision_model"
+
+    /** 读设置页填的自定义接口（未开启时各字段仍保留，方便下次打开）。 */
+    fun customApi(ctx: Context): CustomApi {
+        val sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+        return CustomApi(
+            sp.getBoolean(K_CUSTOM_ON, false),
+            sp.getString(K_CUSTOM_BASE, "") ?: "",
+            sp.getString(K_CUSTOM_KEY, "") ?: "",
+            sp.getString(K_CUSTOM_CHAT, "") ?: "",
+            sp.getString(K_CUSTOM_VISION, "") ?: ""
+        )
+    }
+
+    fun saveCustomApi(ctx: Context, api: CustomApi) {
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
+            .putBoolean(K_CUSTOM_ON, api.enabled)
+            .putString(K_CUSTOM_BASE, api.base.trim())
+            .putString(K_CUSTOM_KEY, api.key.trim())
+            .putString(K_CUSTOM_CHAT, api.chatModel.trim())
+            .putString(K_CUSTOM_VISION, api.visionModel.trim())
+            .apply()
+    }
+
+    /** 只关开关，保留已填内容。 */
+    fun setCustomApiEnabled(ctx: Context, on: Boolean) {
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putBoolean(K_CUSTOM_ON, on).apply()
+    }
+
+    fun clearCustomApi(ctx: Context) {
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
+            .remove(K_CUSTOM_BASE).remove(K_CUSTOM_KEY)
+            .remove(K_CUSTOM_CHAT).remove(K_CUSTOM_VISION)
+            .putBoolean(K_CUSTOM_ON, false).apply()
+    }
+
+    /** 自填通道是否可用（开关开 + 地址/Key/问答模型齐全）。 */
+    fun customReady(ctx: Context): Boolean = customApi(ctx).chat() != null
+
+    /** 看图用的通道：与聊天同一条通道（默认经服务节点），但只挂「能看图」的模型。
      * 文本模型收到图片会直接 400，所以不能走 [modelChain] 那条混排链。
      */
     fun vision(ctx: Context): Provider {
         clearLegacy(ctx)
+        customApi(ctx).vision()?.let { return it }
         val models = BuildConfig.DASHSCOPE_VISION_MODELS.split(",").map { it.trim() }.filter { it.isNotEmpty() }
         return if (proxyConfigured()) {
             Provider(
@@ -125,6 +197,7 @@ object SettingsStore {
      */
     fun builtin(ctx: Context): Provider {
         clearLegacy(ctx)
+        customApi(ctx).chat()?.let { return it }
         val models = BuildConfig.DASHSCOPE_MODELS.split(",").map { it.trim() }.filter { it.isNotEmpty() }
         return if (proxyConfigured()) {
             Provider(proxyBase(), BuildConfig.AI_PROXY_TOKEN.trim(), BuildConfig.DASHSCOPE_MODEL, models, isProxy = true)
@@ -135,6 +208,7 @@ object SettingsStore {
 
     /** 设置页显示的通道名：代理模式如实写「经服务节点」，没 Key 也没节点时写离线。 */
     fun aiApiName(ctx: Context): String = when {
+        customApi(ctx).chat() != null -> "自填 API · " + customApi(ctx).chat()!!.model
         proxyConfigured() -> "云端模型 · 经服务节点"
         BuildConfig.DASHSCOPE_KEY.isBlank() -> "离线知识库（云端通道未内置）"
         else -> "阿里云百炼 · " + BuildConfig.DASHSCOPE_MODELS.split(",").size + " 个模型自动切换"
@@ -152,6 +226,7 @@ object SettingsStore {
      */
     fun searchProvider(ctx: Context): Provider {
         clearLegacy(ctx)
+        customApi(ctx).chat()?.let { return it }
         return searchProvider()
     }
 

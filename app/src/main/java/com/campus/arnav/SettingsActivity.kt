@@ -16,6 +16,8 @@ import androidx.appcompat.app.AppCompatActivity
 import com.campus.arnav.core.PoiStore
 import com.campus.arnav.core.Reminder
 import com.campus.arnav.data.AuthStore
+import com.campus.arnav.data.ChatMsg
+import com.campus.arnav.data.CustomApi
 import com.campus.arnav.data.ChatStore
 import com.campus.arnav.data.CourseStore
 import com.campus.arnav.data.ProfileStore
@@ -23,6 +25,7 @@ import com.campus.arnav.data.ScheduleLogic
 import com.campus.arnav.data.SettingsStore
 import com.campus.arnav.kb.KbIndex
 import com.campus.arnav.net.JwxtClient
+import com.campus.arnav.net.LlmClient
 import com.campus.arnav.ui.applySystemBarInsets
 import com.campus.arnav.ui.badge
 import com.campus.arnav.ui.captionText
@@ -40,6 +43,7 @@ import com.campus.arnav.ui.primaryButton
 import com.campus.arnav.ui.sectionTitle
 import com.campus.arnav.ui.textView
 import com.campus.arnav.ui.titleText
+import kotlin.concurrent.thread
 
 /**
  * 设置页：按「卡片 + 状态徽标」组织，一屏能看完，且没有任何需要用户填的云端配置。
@@ -109,6 +113,8 @@ class SettingsActivity : AppCompatActivity() {
         aiCard.addView(cardHeader("AI 服务", aiBadge))
         aiCard.addView(aiInfoRow())
         aiCard.addView(nodeRow())
+        aiCard.addView(divider(this))
+        aiCard.addView(apiEntry())
         box.addView(aiCard, cardLp())
 
         // ② 教务系统（登录态 / 同步）
@@ -528,11 +534,7 @@ class SettingsActivity : AppCompatActivity() {
             }
         }, LinearLayout.LayoutParams(dp(8), dp(8)).apply { rightMargin = dp(10) })
         val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val title = if (SettingsStore.proxyConfigured()) {
-            "云端模型 · 经服务节点"
-        } else {
-            "云端模型 · 已内置（无需配置）"
-        }
+        val title = SettingsStore.aiApiName(this)
         texts.addView(textView(this, title, 14f, color(R.color.text_primary)))
         texts.addView(textView(this, "联网时自动使用，断网时改用本地知识库。", 12f, color(R.color.text_hint)).apply {
             setPadding(0, dp(4), 0, 0)
@@ -558,6 +560,123 @@ class SettingsActivity : AppCompatActivity() {
         col.addView(textView(this, note, 12f, color(R.color.text_hint)).apply {
             setPadding(0, dp(4), 0, 0)
         })
+        return col
+    }
+
+    /**
+     * AI 服务卡里的「API 接入」：用户可填自己的 OpenAI 兼容接口，问答与图文识别都走它。
+     * 默认关闭；关闭或请求失败时仍用内置服务节点 / 离线知识库，不影响课表等功能。
+     */
+    private fun apiEntry(): LinearLayout {
+        val saved = SettingsStore.customApi(this)
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(12), 0, 0)
+        }
+        col.addView(sectionTitle(this, "API 接入（可选）"))
+        col.addView(textView(this,
+            "填自己的 OpenAI 兼容接口，问答与图文识别都会走这里；关掉或请求失败时，仍用内置服务节点 / 离线知识库。\n" +
+                "Key 只存本机，不写进安装包、日志或备份；换手机需要重填。",
+            12.5f, color(R.color.text_secondary)
+        ).apply { setPadding(0, dp(6), 0, dp(2)) })
+
+        val enable = CheckBox(this).apply {
+            text = "启用自填 API"
+            isChecked = saved.enabled
+            setTextColor(color(R.color.text_primary))
+            textSize = 13f
+            buttonTintList = ColorStateList.valueOf(color(R.color.accent))
+            setPadding(0, dp(4), 0, 0)
+        }
+        col.addView(enable)
+
+        fun field(hint: String, value: String, uri: Boolean = false): EditText {
+            val et = editText(this, hint, if (uri) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            else InputType.TYPE_CLASS_TEXT)
+            et.setText(value)
+            col.addView(et, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) })
+            return et
+        }
+
+        val base = field("接口地址，例如 https://dashscope.aliyuncs.com/compatible-mode/v1", saved.base, uri = true)
+        val key = editText(this, "API Key（只存本机）", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        key.setText(saved.key)
+        col.addView(key, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(8) })
+        val chatModel = field("问答模型，例如 qwen-plus", saved.chatModel)
+        val visionModel = field("图文识别模型，例如 qwen3-vl-plus（留空则用问答模型）", saved.visionModel)
+
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(12), 0, 0)
+        }
+        val saveTest = primaryButton(this, "保存并测试")
+        row.addView(saveTest, LinearLayout.LayoutParams(0, dp(44), 1f).apply { rightMargin = dp(8) })
+        val clear = ghostButton(this, "清除")
+        row.addView(clear, LinearLayout.LayoutParams(dp(84), dp(44)))
+        col.addView(row)
+
+        val apiStatus = textView(this, "", 12f, color(R.color.text_hint)).apply {
+            setPadding(0, dp(8), 0, 0)
+        }
+        col.addView(apiStatus)
+
+        saveTest.setOnClickListener {
+            val api = CustomApi(
+                enabled = enable.isChecked,
+                base = base.text.toString(),
+                key = key.text.toString(),
+                chatModel = chatModel.text.toString(),
+                visionModel = visionModel.text.toString()
+            )
+            if (api.enabled && api.chat() == null) {
+                apiStatus.text = "启用时，接口地址、API Key 和问答模型都要填完整。"
+                return@setOnClickListener
+            }
+            SettingsStore.saveCustomApi(this, api)
+            if (!api.enabled) {
+                apiStatus.text = "已保存（未启用），当前继续使用内置服务节点。"
+                status.text = "API 接入未启用。"
+                return@setOnClickListener
+            }
+            apiStatus.text = "正在测试问答模型 ${api.chat()?.model}…"
+            val testProvider = api.chat()!!
+            thread(name = "custom-api-test") {
+                val msg = try {
+                    val r = LlmClient.chat(
+                        testProvider,
+                        listOf(ChatMsg("user", "你好，请只回复四个字：测试成功")),
+                        jsonMode = false,
+                        search = false
+                    )
+                    "问答模型可用：" + r.trim().take(40)
+                } catch (e: Exception) {
+                    "测试失败：" + (e.message ?: e.javaClass.simpleName)
+                }
+                runOnUiThread {
+                    apiStatus.text = msg
+                    status.text = msg
+                    if (msg.startsWith("问答模型可用")) {
+                        paintBadge(aiBadge, true, "已接入", "未接入")
+                    }
+                }
+            }
+        }
+
+        clear.setOnClickListener {
+            SettingsStore.clearCustomApi(this)
+            enable.isChecked = false
+            base.setText("")
+            key.setText("")
+            chatModel.setText("")
+            visionModel.setText("")
+            apiStatus.text = "已清除自填 API，恢复使用内置服务节点。"
+            status.text = "已清除自填 API。"
+            refreshBadges()
+        }
         return col
     }
 

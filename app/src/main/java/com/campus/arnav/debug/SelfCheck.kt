@@ -813,6 +813,36 @@ object SelfCheck {
             true
         }
 
+        check("自定义 API 配置") {
+            // 自填 API 的开关 / 地址 / 模型要能真正生效，清掉后要能回到内置通道。
+            val backup = SettingsStore.customApi(ctx)
+            try {
+                SettingsStore.clearCustomApi(ctx)
+                if (SettingsStore.customReady(ctx)) throw Fail("清除后仍判定自填通道可用")
+                SettingsStore.saveCustomApi(
+                    ctx,
+                    com.campus.arnav.data.CustomApi(
+                        enabled = true,
+                        base = "https://example.com/v1/",
+                        key = "sk-test-1234567890",
+                        chatModel = "demo-chat",
+                        visionModel = "demo-vision"
+                    )
+                )
+                if (!SettingsStore.customReady(ctx)) throw Fail("字段填全后未判定自填通道可用")
+                val chat = SettingsStore.chatProvider(ctx)
+                if (chat.base != "https://example.com/v1") throw Fail("地址未去掉尾部斜杠：" + chat.base)
+                if (chat.model != "demo-chat") throw Fail("问答模型未生效：" + chat.model)
+                val vis = SettingsStore.vision(ctx)
+                if (vis.model != "demo-vision") throw Fail("看图模型未生效：" + vis.model)
+                true
+            } finally {
+                if (backup.enabled || backup.base.isNotBlank() || backup.key.isNotBlank())
+                    SettingsStore.saveCustomApi(ctx, backup)
+                else SettingsStore.clearCustomApi(ctx)
+            }
+        }
+
         return out
     }
 
